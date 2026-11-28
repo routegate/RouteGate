@@ -285,64 +285,7 @@ def traffic(port, proxy_port=10808):
     require(body == MARKER, "VPN traffic did not reach the isolated origin")
 
 
-def reference_client_probe(work, config, origin_port, binary):
-    """Diagnostic only: success never converts the original failure to a pass."""
-    if binary is None:
-        return "not_configured"
-    probe = json.loads(json.dumps(config))
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        proxy_port = listener.getsockname()[1]
-    probe["inbounds"][0]["listen_port"] = proxy_port
-    path = work / "reference-client.json"
-    path.write_text(json.dumps(probe))
-    process = None
-    try:
-        with (work / "reference-client.log").open("wb") as log:
-            process = subprocess.Popen([str(binary), "run", "-c", str(path)],
-                                       stdout=log, stderr=log)
-            wait_listener(proxy_port, process)
-            traffic(origin_port, proxy_port=proxy_port)
-        return "passed"
-    except (RuntimeError, OSError, subprocess.TimeoutExpired):
-        return "failed"
-    finally:
-        if process is not None:
-            stop(process)
-
-
-def reference_pair_probe(work, config, active, origin_port, binary):
-    """Use an isolated server/client pair to compare runtime and service failures."""
-    if binary is None:
-        return "not_configured"
-    server = json.loads(json.dumps(active))
-    peer = json.loads(json.dumps(config))
-    inbounds = server.get("inbounds", [])
-    if len(inbounds) != 1 or inbounds[0].get("type") != "vless":
-        return "unsupported_fixture"
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    inbounds[0]["listen"], inbounds[0]["listen_port"] = "127.0.0.1", port
-    peer["outbounds"][0]["server_port"] = port
-    server.setdefault("log", {})["output"] = str(work / "reference-server-runtime.log")
-    path = work / "reference-server.json"
-    path.write_text(json.dumps(server))
-    process = None
-    try:
-        with (work / "reference-server.log").open("wb") as log:
-            process = subprocess.Popen([str(binary), "run", "-c", str(path)],
-                                       stdout=log, stderr=log)
-            wait_listener(port, process)
-            return reference_client_probe(work, peer, origin_port, binary)
-    except (RuntimeError, OSError, subprocess.TimeoutExpired):
-        return "failed"
-    finally:
-        if process is not None:
-            stop(process)
-
-
-def exercise(work, manager, reference_client=None):
+def exercise(work, manager):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
     os.umask(0o077)
@@ -436,10 +379,7 @@ def exercise(work, manager, reference_client=None):
             traffic(origin.server_port)
         except RuntimeError as error:
             diagnostic = traffic_diagnostics(work, client)
-            reference = reference_client_probe(work, config, origin.server_port, reference_client)
-            pair = reference_pair_probe(work, config, active_config, origin.server_port, reference_client)
-            installed_pair = reference_pair_probe(work, config, active_config, origin.server_port, "/usr/bin/sing-box")
-            raise RuntimeError(f"{error} ({diagnostic}, reference_1_14_4={reference}, reference_pair_1_14_4={pair}, installed_pair={installed_pair})") from None
+            raise RuntimeError(f"{error} ({diagnostic})") from None
         before_hash, before_state = active_hash(), service_state()
         print("[remote-vpn-e2e] Real SOCKS -> VLESS/Reality -> origin traffic passed.", flush=True)
 
@@ -464,10 +404,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--manager", required=True)
-    parser.add_argument("--reference-client", type=Path)
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager, args.reference_client)
+        exercise(args.work_dir, args.manager)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)
