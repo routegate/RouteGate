@@ -40,7 +40,7 @@ func TestCredentialRemovalManagerPreparedRealityTraffic(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal("invalid Manager Reality contract")
 	}
-	RunManagerPreparedRealityFixture(t, fixture, binary, func(ctx context.Context, task ConfigTask, executor CredentialRemovalExecutor) (CredentialRemovalReport, error) {
+	RunManagerPreparedRealityFixture(t, fixture, binary, func(ctx context.Context, task ConfigTask, executor CredentialRemovalExecutor, active, unit string) (CredentialRemovalReport, error) {
 		return executor.Execute(ctx, task)
 	})
 }
@@ -53,7 +53,7 @@ type ManagerPreparedRealityFixture struct {
 
 // RunManagerPreparedRealityFixture reuses the same two-account traffic checks
 // for exported preparation and live authenticated Manager delivery.
-func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedRealityFixture, binary string, execute func(context.Context, ConfigTask, CredentialRemovalExecutor) (CredentialRemovalReport, error)) {
+func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedRealityFixture, binary string, execute func(context.Context, ConfigTask, CredentialRemovalExecutor, string, string) (CredentialRemovalReport, error)) {
 	t.Helper()
 	task := fixture.Task
 	if task.Kind != TaskKindCredentialRemoval || task.CredentialRemoval == nil {
@@ -188,7 +188,7 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 		streams = append(streams, response.Body)
 	}
 
-	report, err := execute(ctx, task, executor)
+	report, err := execute(ctx, task, executor, active, unit)
 	if err != nil || report.State != "succeeded" || report.OperationID != task.CredentialRemoval.OperationID ||
 		report.ActiveRuntimeHash != task.CredentialRemoval.CandidateRuntimeHash ||
 		report.SessionEffect != "shared_process_restart_observed" {

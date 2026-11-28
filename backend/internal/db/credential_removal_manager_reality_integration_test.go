@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ikaevus/routegate/backend/internal/agents"
@@ -69,7 +71,24 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
 	mux := http.NewServeMux()
 	manager.MountHeldRemoval(mux, f.svc)
-	httpManager := httptest.NewServer(mux)
+	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
+	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
+	var heartbeats, polls, claims, results atomic.Int32
+	httpManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			heartbeats.Add(1)
+		case "/api/v1/agent/tasks/next":
+			polls.Add(1)
+		case "/api/v1/agent/credential-removals/claim":
+			claims.Add(1)
+		default:
+			if strings.HasSuffix(r.URL.Path, "/result") {
+				results.Add(1)
+			}
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	defer httpManager.Close()
 	// Pin expected data from the real claim; the child claims again over HTTP.
 	task, err := f.svc.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
@@ -101,6 +120,9 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+	if heartbeats.Load() != 2 || polls.Load() != 2 || claims.Load() != 2 || results.Load() != 1 {
+		t.Fatal("expected two full Runner cycles and exactly one result delivery", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
+	}
 	var retained bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
  AND s.active_config_version_id=r.baseline_version_id

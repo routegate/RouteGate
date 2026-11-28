@@ -1,13 +1,18 @@
 package tasks_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/client"
+	"github.com/ikaevus/routegate/agent/internal/config"
+	"github.com/ikaevus/routegate/agent/internal/heartbeat"
 	"github.com/ikaevus/routegate/agent/internal/tasks"
 )
 
@@ -26,21 +31,44 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
 		t.Fatal("invalid private Manager input")
 	}
-	agent := client.New(input.ManagerURL)
+	// The production Runner uses the shared default fence directory. Refuse any
+	// pre-existing state; only this disposable child may create and remove it.
+	if _, err := os.Lstat(tasks.DefaultRuntimeMutationDir); !os.IsNotExist(err) {
+		t.Fatal("disposable Runner requires an absent shared runtime directory")
+	}
+	defer os.RemoveAll(tasks.DefaultRuntimeMutationDir)
 	tasks.RunManagerPreparedRealityFixture(t, input.Fixture, os.Getenv("ROUTEGATE_TEST_SING_BOX"),
-		func(ctx context.Context, _ tasks.ConfigTask, executor tasks.CredentialRemovalExecutor) (tasks.CredentialRemovalReport, error) {
-			report, err := agent.ProcessHeldRemoval(ctx, input.Token, executor)
+		func(ctx context.Context, task tasks.ConfigTask, _ tasks.CredentialRemovalExecutor, active, unit string) (tasks.CredentialRemovalReport, error) {
+			var zero tasks.CredentialRemovalReport
+			runner := heartbeat.NewRunner(config.Config{
+				ManagerURL: input.ManagerURL, AgentToken: input.Token,
+				AgentID: task.AgentID, ServerID: task.ServerID,
+				ActiveConfigPath: active, ConfigStagingDir: filepath.Dir(active),
+				SingBoxPath: os.Getenv("ROUTEGATE_TEST_SING_BOX"), SingBoxServiceName: unit,
+				ServiceControlEnabled: true, ExperimentalRuntimeMutationFencing: true,
+				ExperimentalCredentialRemoval: true,
+			}, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err := runner.Run(ctx, true); err != nil {
+				return zero, errors.New("real Manager Runner cycle failed")
+			}
+			path := filepath.Join(tasks.DefaultRuntimeMutationDir, task.CredentialRemoval.OperationID+".json")
+			before, err := os.ReadFile(path)
 			if err != nil {
-				return tasks.CredentialRemovalReport{}, err
+				return zero, errors.New("Runner did not persist a removal receipt")
 			}
-			if report == nil {
-				return tasks.CredentialRemovalReport{}, errors.New("Manager did not deliver held removal")
+			var receipt struct {
+				Report tasks.CredentialRemovalReport
 			}
-			// Once evidence is durable, Manager must stop delivering the operation.
-			again, err := agent.ProcessHeldRemoval(ctx, input.Token, executor)
-			if err != nil || again != nil {
-				return tasks.CredentialRemovalReport{}, errors.New("Manager redelivered completed evidence")
+			if json.Unmarshal(before, &receipt) != nil || receipt.Report.State != "succeeded" {
+				return zero, errors.New("Runner removal receipt is not successful")
 			}
-			return *report, nil
+			if err := runner.Run(ctx, true); err != nil {
+				return zero, errors.New("second real Manager Runner cycle failed")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				return zero, errors.New("completed receipt changed during second Runner cycle")
+			}
+			return receipt.Report, nil
 		})
 }
