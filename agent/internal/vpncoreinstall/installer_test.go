@@ -3,6 +3,7 @@ package vpncoreinstall
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -136,7 +137,7 @@ func TestInstallerExecutesOnlyExactAllowListedCommands(t *testing.T) {
 	want := []string{
 		installer.aptGetPath + "\x00update",
 		installer.systemctlPath + "\x00mask\x00--runtime\x00--quiet\x00sing-box.service",
-		installer.aptGetPath + "\x00install\x00--yes\x00--no-install-recommends\x00-o\x00Dpkg::Options::=--force-confold\x00sing-box",
+		installer.aptGetPath + "\x00install\x00--yes\x00--no-install-recommends\x00-o\x00Dpkg::Options::=--force-confold\x00sing-box=1.14.4",
 		installer.systemctlPath + "\x00unmask\x00--runtime\x00--quiet\x00sing-box.service",
 		installer.systemctlPath + "\x00disable\x00--now\x00--quiet\x00sing-box.service",
 		installer.systemctlPath + "\x00reset-failed\x00sing-box.service",
@@ -440,7 +441,7 @@ func testInstaller(t *testing.T) (Installer, *[]string) {
 				}
 				return nil, nil
 			case strings.HasSuffix(name, "sing-box"):
-				return []byte("sing-box version 1.12.0\n"), nil
+				return []byte("sing-box version 1.14.4\n"), nil
 			case strings.HasSuffix(name, "systemctl") && len(args) > 2 && args[0] == "show" && args[2] == "ActiveState":
 				return []byte("inactive\n"), nil
 			case strings.HasSuffix(name, "systemctl") && len(args) > 2 && args[0] == "show" && args[2] == "UnitFileState":
@@ -453,4 +454,33 @@ func testInstaller(t *testing.T) (Installer, *[]string) {
 		},
 	}
 	return installer, &calls
+}
+
+func TestInstallerVersionPolicyPreservesExistingRuntime(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			installer, calls := testInstaller(t)
+			if existing {
+				if err := os.WriteFile(installer.packageBinaryPath, []byte("test"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := installer.run
+			installer.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				output, err := run(ctx, name, args...)
+				if name == installer.packageBinaryPath {
+					return []byte("sing-box version 1.14.6\n"), nil
+				}
+				return output, err
+			}
+			report, err := installer.Execute(context.Background(), OperationInstall)
+			if existing {
+				if err != nil || report.Status != "succeeded" || len(*calls) != 2 {
+					t.Fatalf("existing runtime was not preserved: %#v, %v, %#v", report, err, *calls)
+				}
+			} else {
+				assertInstallErrorCode(t, err, "installed_binary_version_mismatch")
+			}
+		})
+	}
 }
