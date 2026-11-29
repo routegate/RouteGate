@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -30,6 +31,18 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
 		t.Fatal("invalid private Manager input")
+	}
+	// Heartbeat discovers installed capabilities through PATH, independently of
+	// the executor's configured binary. Expose the same checksum-verified CI
+	// runtime to discovery; never forge capabilities in the Manager database.
+	binary, err := filepath.Abs(os.Getenv("ROUTEGATE_TEST_SING_BOX"))
+	if err != nil || filepath.Base(binary) != "sing-box" {
+		t.Fatal("invalid disposable sing-box path")
+	}
+	t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	detected, err := exec.LookPath("sing-box")
+	if err != nil || detected != binary {
+		t.Fatal("heartbeat discovery does not resolve the disposable runtime")
 	}
 	// The production Runner uses the shared default fence directory. Refuse any
 	// pre-existing state; only this disposable child may create and remove it.
