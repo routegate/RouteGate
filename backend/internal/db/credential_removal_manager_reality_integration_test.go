@@ -116,6 +116,7 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1")
 	child.Stdin = bytes.NewReader(input)
 	out, err := child.CombinedOutput()
+	t.Logf("Runner requests: heartbeat=%d generic=%d claim=%d result=%d", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
 	if err != nil {
 		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
 	}

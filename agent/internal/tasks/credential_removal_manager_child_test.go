@@ -62,7 +62,7 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				ExperimentalCredentialRemoval: true,
 			}, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err := runner.Run(ctx, true); err != nil {
-				return zero, errors.New("real Manager Runner cycle failed")
+				return zero, isolatedRunnerFailure(err)
 			}
 			path := filepath.Join(tasks.DefaultRuntimeMutationDir, task.CredentialRemoval.OperationID+".json")
 			before, err := os.ReadFile(path)
@@ -76,7 +76,7 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				return zero, errors.New("Runner removal receipt is not successful")
 			}
 			if err := runner.Run(ctx, true); err != nil {
-				return zero, errors.New("second real Manager Runner cycle failed")
+				return zero, isolatedRunnerFailure(err)
 			}
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) {
@@ -84,4 +84,19 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 			}
 			return receipt.Report, nil
 		})
+}
+
+// Report only fixed errors from the held client; arbitrary transport errors
+ // can include private URLs or response data and must stay suppressed.
+func isolatedRunnerFailure(err error) error {
+	switch err.Error() {
+	case "credential removal claim failed",
+		"credential removal requires reconciliation",
+		"credential removal result was not acknowledged":
+		return errors.New(err.Error())
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("Runner context deadline exceeded")
+	}
+	return errors.New("Runner failed outside held-removal exchange")
 }
