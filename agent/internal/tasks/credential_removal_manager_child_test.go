@@ -49,6 +49,14 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 	if _, err := os.Lstat(tasks.DefaultRuntimeMutationDir); !os.IsNotExist(err) {
 		t.Fatal("disposable Runner requires an absent shared runtime directory")
 	}
+	// The installer normally provisions this stable parent. The isolated
+	// Runner fixture skips installation, so provide it before lock admission.
+	parent := filepath.Dir(tasks.DefaultRuntimeMutationDir)
+	if err := os.Mkdir(parent, 0700); err == nil {
+		defer os.Remove(parent) // Remove only our empty parent, never existing state.
+	} else if !os.IsExist(err) {
+		t.Fatal("cannot provision disposable Agent state parent")
+	}
 	defer os.RemoveAll(tasks.DefaultRuntimeMutationDir)
 	tasks.RunManagerPreparedRealityFixture(t, input.Fixture, os.Getenv("ROUTEGATE_TEST_SING_BOX"),
 		func(ctx context.Context, task tasks.ConfigTask, _ tasks.CredentialRemovalExecutor, active, unit string) (tasks.CredentialRemovalReport, error) {
