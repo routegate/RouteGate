@@ -24,6 +24,7 @@ func main() {
 	checkOnly := flag.Bool("check-runtime", false, "verify runtime isolation, migration history and required grants without changing the database")
 	checkConnections := flag.Bool("check-connections", false, "verify both independent database identities and runtime grants without applying migrations")
 	initialize := flag.Bool("initialize-schema", false, "apply canonical schema using only the explicit database owner connection, before runtime provisioning")
+	installDispatch := flag.Bool("install-held-dispatch-schema", false, "install the protected revocation schema on an externally migrated database")
 	passwordStdin := flag.Bool("runtime-password-stdin", false, "with --create-runtime-role only: read a preserved 64-character hex password from stdin and atomically enable LOGIN")
 	flag.Parse()
 	requested := false
@@ -32,7 +33,7 @@ func main() {
 			requested = true
 		}
 	})
-	if (*passwordStdin && !requested) || (*initialize && (requested || *checkOnly || *checkConnections)) || flag.NArg() != 0 || (requested && (*runtimeRole == "" || *checkOnly || *checkConnections)) || (*checkOnly && *checkConnections) {
+	if (*installDispatch && (requested || *initialize || *checkOnly || *checkConnections)) || (*passwordStdin && !requested) || (*initialize && (requested || *checkOnly || *checkConnections)) || flag.NArg() != 0 || (requested && (*runtimeRole == "" || *checkOnly || *checkConnections)) || (*checkOnly && *checkConnections) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -42,8 +43,10 @@ func main() {
 	var err error
 	if *initialize {
 		err = initializeSchema(ctx, logger)
+	} else if *installDispatch {
+		err = runMode(ctx, logger, false, true)
 	} else if *checkConnections {
-		err = runMode(ctx, logger, false)
+		err = runMode(ctx, logger, false, false)
 	} else if *checkOnly {
 		err = checkRuntime(ctx)
 	} else if requested {
@@ -96,10 +99,10 @@ func createRuntimeRole(ctx context.Context, logger *slog.Logger, name, password 
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
-	return runMode(ctx, logger, true)
+	return runMode(ctx, logger, true, false)
 }
 
-func runMode(ctx context.Context, logger *slog.Logger, apply bool) error {
+func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bool) error {
 	migratorURL := os.Getenv("ROUTEGATE_MIGRATOR_DATABASE_URL")
 	runtimeURL := os.Getenv("ROUTEGATE_DATABASE_URL")
 	if err := db.ValidateDedicatedMigrationURLs(migratorURL, runtimeURL); err != nil {
@@ -150,7 +153,12 @@ func runMode(ctx context.Context, logger *slog.Logger, apply bool) error {
 	if err = verifyRuntime(ctx, runtime); err != nil {
 		return err
 	}
-	logger.Info("database verification complete", "migrations_applied", apply)
+	if installDispatch {
+		if err = db.InstallHeldDispatchSchema(ctx, owner, runtimeUser); err != nil {
+			return err
+		}
+	}
+	logger.Info("database verification complete", "migrations_applied", apply, "dispatch_schema_installed", installDispatch)
 	return nil
 }
 

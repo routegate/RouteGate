@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/ikaevus/routegate/backend/internal/agents"
 	"github.com/ikaevus/routegate/backend/internal/revocations"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestCredentialRemovalManagerAgentReality(t *testing.T) {
@@ -55,22 +57,23 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal(err)
 	}
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
-	installHeldIssuanceFixture(t, f)
-	sql, err := os.ReadFile("testdata/held_dispatch/exchange.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var database string
+	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
+		t.Fatal("requires disposable routegate_ci", err)
 	}
-	if _, err = f.pool.Exec(f.ctx, string(sql)); err != nil {
-		t.Fatal(err)
+	runtime, runtimeUser := heldIssuanceRuntime(t, f)
+	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser); err != nil {
+		t.Fatal("install protected terminal schema", err)
 	}
-	for _, path := range []string{"testdata/held_dispatch/retirement.up.sql", "testdata/held_dispatch/terminal.up.sql"} {
-		sql, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := f.pool.Exec(ctx, "DROP SCHEMA routegate_dispatch CASCADE"); err != nil {
+			t.Error(err)
 		}
-		if _, err := f.pool.Exec(f.ctx, string(sql)); err != nil {
-			t.Fatal("install isolated terminal fixture", err)
-		}
+	})
+	if err := CheckHeldDispatchRuntimeIsolation(f.ctx, runtime); err != nil {
+		t.Fatal(err)
 	}
 	var baseline json.RawMessage
 	var publicKey string
@@ -178,7 +181,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
  JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
 		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
 	}
-	testRemovalTerminalCommit(t, f, decision, proof, verifier, signature, token)
+	testRemovalTerminalCommit(t, f, runtime, decision, proof, verifier, signature, token)
 }
 
 func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey ed25519.PrivateKey) (revocations.RemovalVerificationProof, revocations.RemovalVerificationAuthority, []byte) {
@@ -261,7 +264,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	return proof, authority, sign(proof, private)
 }
 
-func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, verifier revocations.RemovalVerificationAuthority, signature []byte, token string) {
+func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, verifier revocations.RemovalVerificationAuthority, signature []byte, token string) {
 	t.Helper()
 	var originalUUID, remainingID, stale, conflictNode string
 	var targetTokens int
@@ -289,7 +292,6 @@ WHERE vpn_account_id=$1::uuid AND status='active'`, decision.AccountID).Scan(&ta
 		t.Fatal("target subscriptions not prepared", err)
 	}
 
-	runtime, _ := heldIssuanceRuntime(t, f)
 	var denied *pgconn.PgError
 	_, err := runtime.Exec(f.ctx, `SELECT routegate_dispatch.confirm_held_removal($1::uuid,'{}'::jsonb,NULL,NULL)`, f.operation)
 	if !errors.As(err, &denied) || denied.Code != "42501" {
