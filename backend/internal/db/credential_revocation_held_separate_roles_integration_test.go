@@ -177,6 +177,17 @@ func TestCredentialRemovalHeldDispatchSeparateRolesRehearsal(t *testing.T) {
 			DROP OWNED BY rg140_test_acl_holder; DROP ROLE rg140_test_acl_holder`)
 	}()
 	if err = CheckExternalMigrationRuntimeRole(ctx, login); !errors.Is(err, ErrUnsafeExternalMigrationRuntimeRole) { t.Fatal("accepted dangerous ACL through NOINHERIT membership", err) }
+	if _, err = ownerPool.Exec(ctx, `REVOKE TRUNCATE ON public.vpn_credential_revocation_events FROM rg140_test_acl_holder;
+		GRANT USAGE ON SCHEMA routegate_dispatch TO rg140_test_acl_holder`); err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckExternalMigrationRuntimeRole(ctx, login); err != nil {
+		t.Fatal("isolated namespace grant should be checked by the dispatch guard", err)
+	}
+	if err = CheckHeldDispatchRuntimeIsolation(ctx, login); !errors.Is(err, ErrUnsafeHeldDispatchRuntimeRole) {
+		t.Fatal("accepted dispatch namespace grant through role membership", err)
+	}
+
 	if _, err = ownerPool.Exec(ctx, `REVOKE rg140_test_acl_holder FROM rg140_test_manager_runtime`); err != nil { t.Fatal(err) }
 	if err = CheckExternalMigrationRuntimeRole(ctx, login); err != nil { t.Fatal("safe runtime did not recover after ACL revocation", err) }
 

@@ -13,6 +13,16 @@ import (
 // login: REVOKE FROM PUBLIC does not restrict the schema's owner.
 var ErrUnsafeHeldDispatchRuntimeRole = errors.New("unsafe held-removal dispatch database role")
 
+// Check the login and every reachable role, including non-inherited grants.
+const heldDispatchNamespaceAccess = `
+	SELECT EXISTS (
+		SELECT 1 FROM pg_catalog.pg_namespace n
+		CROSS JOIN pg_catalog.pg_roles r
+		WHERE n.nspname = 'routegate_dispatch'
+		  AND pg_catalog.pg_has_role(COALESCE($1::name, session_user), r.oid, 'MEMBER')
+		  AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE,CREATE')
+	)`
+
 // CheckHeldDispatchRuntimeIsolation is safe and read-only on every startup.
 // Existing canonical RG-140 <=170 intentionally has no dispatch schema.
 // Once a future separately owned schema exists, this check refuses to serve
@@ -39,10 +49,7 @@ func CheckHeldDispatchRuntimeIsolation(ctx context.Context, pool *pgxpool.Pool) 
 	// A non-member can still receive USAGE or CREATE by an explicit grant
 	// (including PUBLIC). Keep the private-schema ACL check independent.
 	var schemaAccess bool
-	if err := pool.QueryRow(ctx, `SELECT
-		has_schema_privilege(session_user,n.oid,'USAGE')
-		OR has_schema_privilege(session_user,n.oid,'CREATE')
-		FROM pg_namespace n WHERE n.nspname='routegate_dispatch'`).Scan(&schemaAccess); err != nil {
+	if err := pool.QueryRow(ctx, heldDispatchNamespaceAccess, nil).Scan(&schemaAccess); err != nil {
 		return fmt.Errorf("verify held-removal dispatch namespace: %w", err)
 	}
 	if schemaAccess {

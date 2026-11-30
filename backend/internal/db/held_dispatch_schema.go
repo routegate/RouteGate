@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"embed"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,11 +45,11 @@ func InstallHeldDispatchSchema(ctx context.Context, owner *pgxpool.Pool, runtime
 		}
 	}
 	var runtimeAccess bool
-	if err := tx.QueryRow(ctx, `SELECT has_schema_privilege($1::name,'routegate_dispatch','USAGE,CREATE')`, runtimeUser).Scan(&runtimeAccess); err != nil {
+	if err := tx.QueryRow(ctx, heldDispatchNamespaceAccess, runtimeUser).Scan(&runtimeAccess); err != nil {
 		return err
 	}
 	if runtimeAccess {
-		return errors.New("held dispatch installation would grant Manager access to the protected schema")
+		return ErrUnsafeHeldDispatchRuntimeRole
 	}
 	return tx.Commit(ctx)
 }
