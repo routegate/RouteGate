@@ -34,7 +34,7 @@ $$;
 
 -- Prevent a concurrent token insert or reactivation from escaping the terminal
 -- update. The writer holds the account row through token revocation and commit.
-CREATE FUNCTION public.routegate_guard_confirmed_removal_delivery() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.routegate_guard_confirmed_removal_delivery() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 DECLARE account_status text;
 BEGIN
     IF NEW.status = 'active' THEN
@@ -53,7 +53,7 @@ CREATE TRIGGER rg179_subscription_delivery BEFORE INSERT OR UPDATE OF status, vp
 ON public.vpn_subscription_tokens FOR EACH ROW
 EXECUTE FUNCTION public.routegate_guard_confirmed_removal_delivery();
 
-CREATE OR REPLACE FUNCTION public.routegate_revocation_ledger_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION public.routegate_revocation_ledger_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  IF TG_OP='INSERT' AND NEW.state='confirmed' THEN
   RAISE EXCEPTION USING ERRCODE='P0141',MESSAGE='revocation_invalid_transition'; END IF;
@@ -77,7 +77,7 @@ BEGIN
  RETURN NEW;
 END; $$;
 
-CREATE OR REPLACE FUNCTION public.routegate_held_removal_job_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION public.routegate_held_removal_job_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  IF TG_OP='UPDATE' AND OLD.status='held_for_revocation' AND NEW.status='revocation_confirmed'
     AND (to_jsonb(OLD)-ARRAY['status','completed_at','updated_at']) =
@@ -113,7 +113,7 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_t
     );
 $$;
 
-CREATE OR REPLACE FUNCTION public.routegate_revocation_version_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION public.routegate_revocation_version_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  IF TG_OP='UPDATE' AND OLD.status='held_for_revocation' AND NEW.status='applied'
     AND (to_jsonb(OLD)-ARRAY['status','applied_at','client_settings','pinned']) =

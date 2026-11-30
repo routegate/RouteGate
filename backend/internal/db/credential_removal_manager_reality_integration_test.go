@@ -378,11 +378,20 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID, targetTokens).Scan
 	if err := f.svc.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
 		t.Fatal("exact Agent result replay failed after confirmation", err)
 	}
-	_, err = runtime.Exec(f.ctx, `UPDATE vpn_subscription_tokens SET status='active' WHERE token_hash='terminal-target-legacy'`)
+	// Trigger lookups must be independent of the runtime session's search_path.
+	conn, err := runtime.Acquire(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(f.ctx, "SET search_path = pg_catalog"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(f.ctx, `UPDATE public.vpn_subscription_tokens SET status='active' WHERE token_hash='terminal-target-legacy'`)
 	if !errors.As(err, &denied) || denied.Code != "P0141" {
 		t.Fatal("terminal subscription was reactivated while account remained revoked", err)
 	}
-	_, err = runtime.Exec(f.ctx, `UPDATE servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`,
+	_, err = conn.Exec(f.ctx, `UPDATE public.servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`,
 		decision.ServerID, decision.BaselineVersionID)
 	if !errors.As(err, &denied) || denied.Code != "P0141" || denied.Message != "retired VLESS credential cannot be used" {
 		t.Fatal("old UUID passed the retirement fence after reservation release", err)

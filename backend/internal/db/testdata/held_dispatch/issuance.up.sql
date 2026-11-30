@@ -19,7 +19,7 @@ CREATE TABLE routegate_dispatch.held_removals (
 );
 REVOKE ALL ON TABLE routegate_dispatch.held_removals FROM PUBLIC;
 
-CREATE FUNCTION routegate_dispatch.reject_receipt_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION routegate_dispatch.reject_receipt_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  RAISE EXCEPTION USING ERRCODE='P0141',MESSAGE='held_revocation_receipt_retained';
 END; $$;
@@ -60,7 +60,7 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_t
  )
 $$;
 
-CREATE FUNCTION public.routegate_held_removal_job_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.routegate_held_removal_job_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  IF TG_OP='INSERT' AND NEW.status='held_for_revocation'
     AND public.routegate_matches_held_removal('job',NEW.server_id,NEW.id,to_jsonb(NEW)) THEN
@@ -79,7 +79,7 @@ DROP TRIGGER rg141_config_job ON public.config_apply_jobs;
 CREATE TRIGGER rg141_config_job BEFORE INSERT OR UPDATE OR DELETE ON public.config_apply_jobs
  FOR EACH ROW EXECUTE FUNCTION public.routegate_held_removal_job_guard();
 
-CREATE OR REPLACE FUNCTION public.routegate_revocation_version_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION public.routegate_revocation_version_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  IF TG_OP='INSERT' AND NEW.status='held_for_revocation'
     AND public.routegate_matches_held_removal('version',NEW.server_id,NEW.id,to_jsonb(NEW)) THEN
@@ -99,7 +99,7 @@ BEGIN
  IF TG_OP<>'DELETE' THEN PERFORM routegate_revocation_node_guard(NEW.server_id);RETURN NEW; END IF; RETURN OLD;
 END; $$;
 
-CREATE OR REPLACE FUNCTION public.routegate_revocation_server_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION public.routegate_revocation_server_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $
 BEGIN
  IF TG_OP='DELETE' THEN PERFORM routegate_revocation_node_guard(OLD.id); RETURN OLD; END IF;
  IF NEW.next_config_version::bigint=OLD.next_config_version::bigint+1
