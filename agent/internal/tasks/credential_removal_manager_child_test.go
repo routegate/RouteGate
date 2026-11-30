@@ -58,7 +58,7 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 		t.Fatal("cannot provision disposable Agent state parent")
 	}
 	defer os.RemoveAll(tasks.DefaultRuntimeMutationDir)
-	tasks.RunManagerPreparedRealityFixture(t, input.Fixture, os.Getenv("ROUTEGATE_TEST_SING_BOX"),
+	tasks.RunManagerPreparedRealityFixture(t, input.Fixture, binary, tasks.DefaultRuntimeMutationDir,
 		func(ctx context.Context, task tasks.ConfigTask, _ tasks.CredentialRemovalExecutor, active, unit string) (tasks.CredentialRemovalReport, error) {
 			var zero tasks.CredentialRemovalReport
 			runner := heartbeat.NewRunner(config.Config{
@@ -95,7 +95,7 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 }
 
 // Report only fixed errors from the held client; arbitrary transport errors
- // can include private URLs or response data and must stay suppressed.
+// can include private URLs or response data and must stay suppressed.
 func isolatedRunnerFailure(err error) error {
 	switch err.Error() {
 	case "credential removal claim failed",

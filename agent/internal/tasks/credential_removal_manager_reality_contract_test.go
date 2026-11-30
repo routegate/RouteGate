@@ -40,7 +40,7 @@ func TestCredentialRemovalManagerPreparedRealityTraffic(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal("invalid Manager Reality contract")
 	}
-	RunManagerPreparedRealityFixture(t, fixture, binary, func(ctx context.Context, task ConfigTask, executor CredentialRemovalExecutor, active, unit string) (CredentialRemovalReport, error) {
+	RunManagerPreparedRealityFixture(t, fixture, binary, filepath.Join(t.TempDir(), "receipts"), func(ctx context.Context, task ConfigTask, executor CredentialRemovalExecutor, active, unit string) (CredentialRemovalReport, error) {
 		return executor.Execute(ctx, task)
 	})
 }
@@ -52,8 +52,9 @@ type ManagerPreparedRealityFixture struct {
 }
 
 // RunManagerPreparedRealityFixture reuses the same two-account traffic checks
-// for exported preparation and live authenticated Manager delivery.
-func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedRealityFixture, binary string, execute func(context.Context, ConfigTask, CredentialRemovalExecutor, string, string) (CredentialRemovalReport, error)) {
+// for exported preparation and live authenticated Manager delivery. receiptDir must
+// match the executor used by delivery so replay verifies the same durable result.
+func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedRealityFixture, binary, receiptDir string, execute func(context.Context, ConfigTask, CredentialRemovalExecutor, string, string) (CredentialRemovalReport, error)) {
 	t.Helper()
 	task := fixture.Task
 	if task.Kind != TaskKindCredentialRemoval || task.CredentialRemoval == nil {
@@ -132,7 +133,7 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 	if _, err := adapter.CheckHealth(ctx, active); err != nil {
 		t.Fatal("real Manager baseline not healthy under systemd", err)
 	}
-	executor := NewCredentialRemovalExecutor(active, filepath.Join(dir, "receipts"),
+	executor := NewCredentialRemovalExecutor(active, receiptDir,
 		task.ServerID, task.AgentID, adapter, true)
 
 	proxies := map[string]int{}
