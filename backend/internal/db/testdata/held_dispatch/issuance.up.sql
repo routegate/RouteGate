@@ -125,3 +125,46 @@ END; $$;
 REVOKE ALL ON FUNCTION public.routegate_hold_dispatched_revocation() FROM PUBLIC;
 CREATE TRIGGER rg176_retain_reservation BEFORE UPDATE OF state ON public.vpn_credential_revocations
  FOR EACH ROW EXECUTE FUNCTION public.routegate_hold_dispatched_revocation();
+
+-- The caller verifies the signed decision under the server lock before
+-- invoking this writer. Keep it invoker-only until coordinator authority
+-- can be granted without bypassing signature verification.
+CREATE FUNCTION routegate_dispatch.issue_held_removal(
+    op uuid, node uuid, next_version integer, signed_digest bytea,
+    candidate uuid, apply_job uuid, actor uuid, actor_session uuid,
+    deployment uuid, signing_key bytea
+)
+RETURNS TABLE(version_id uuid, job_id uuid, version_number integer)
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    receipt routegate_dispatch.held_removals%ROWTYPE;
+BEGIN
+    INSERT INTO routegate_dispatch.held_removals
+        (operation_id, server_id, version_id, job_id, version_number, signature_digest, audience, verifier_key)
+    SELECT s.operation_id, node, s.candidate_version_id, s.apply_job_id,
+           next_version, signed_digest, deployment, signing_key
+    FROM public.vpn_credential_removal_dispatch_stages s
+    JOIN public.vpn_credential_removal_dispatch_authorizations a USING (operation_id)
+    WHERE s.operation_id = op AND s.candidate_version_id = candidate AND s.apply_job_id = apply_job
+      AND s.actor_user_id = actor AND s.actor_session_id = actor_session
+      AND a.expires_at > clock_timestamp()
+    RETURNING * INTO STRICT receipt;
+
+    INSERT INTO public.config_versions (id, server_id, version, config_hash, status, rendered_config)
+    SELECT receipt.version_id, r.server_id, receipt.version_number, r.candidate_hash,
+           'held_for_revocation', r.candidate_config
+    FROM public.vpn_credential_revocations r WHERE r.id = op;
+
+    INSERT INTO public.config_apply_jobs (id, server_id, agent_id, config_version_id, action, status)
+    SELECT receipt.job_id, node, r.agent_id, receipt.version_id, 'apply', 'held_for_revocation'
+    FROM public.vpn_credential_revocations r WHERE r.id = op;
+
+    UPDATE public.servers SET next_config_version = next_config_version + 1
+    WHERE id = node AND next_config_version = receipt.version_number;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'held removal version counter changed';
+    END IF;
+    RETURN QUERY SELECT receipt.version_id, receipt.job_id, receipt.version_number;
+END;
+$$;
+REVOKE ALL ON FUNCTION routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea) FROM PUBLIC;

@@ -73,31 +73,12 @@ func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, non
 	if err != nil {
 		return zero, ErrPreflight
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO routegate_dispatch.held_removals
- (operation_id,server_id,version_id,job_id,version_number,signature_digest,audience,verifier_key)
- SELECT s.operation_id,$2::uuid,s.candidate_version_id,s.apply_job_id,$3,$4,$9::uuid,$10
- FROM vpn_credential_removal_dispatch_stages s
- JOIN vpn_credential_removal_dispatch_authorizations a USING (operation_id)
- WHERE s.operation_id=$1::uuid AND s.candidate_version_id=$5::uuid AND s.apply_job_id=$6::uuid
- AND s.actor_user_id=$7::uuid AND s.actor_session_id=$8::uuid
- AND a.expires_at>clock_timestamp()
- RETURNING version_id::text,job_id::text,version_number`, operationID, gate.ServerID, next,
-		digest[:], gate.VersionID, gate.JobID, u.ID, u.SessionID, authority.audience, []byte(authority.key)).Scan(
+	err = tx.QueryRow(ctx, `SELECT version_id::text, job_id::text, version_number
+ FROM routegate_dispatch.issue_held_removal($1::uuid,$2::uuid,$3,$4,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10)`,
+		operationID, gate.ServerID, next, digest[:], gate.VersionID, gate.JobID,
+		u.ID, u.SessionID, authority.audience, []byte(authority.key)).Scan(
 		&receipt.VersionID, &receipt.JobID, &receipt.VersionNumber)
 	if err != nil {
-		return zero, ErrPreflight
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO config_versions (id,server_id,version,config_hash,status,rendered_config)
- SELECT $2::uuid,server_id,$3,candidate_hash,'held_for_revocation',candidate_config
- FROM vpn_credential_revocations WHERE id=$1::uuid`, operationID, receipt.VersionID, next); err != nil {
-		return zero, ErrPreflight
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO config_apply_jobs (id,server_id,agent_id,config_version_id,action,status)
- VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,'apply','held_for_revocation')`,
-		receipt.JobID, gate.ServerID, gate.AgentID, receipt.VersionID); err != nil {
-		return zero, ErrPreflight
-	}
-	if _, err := tx.Exec(ctx, `UPDATE servers SET next_config_version=next_config_version+1 WHERE id=$1::uuid`, gate.ServerID); err != nil {
 		return zero, ErrPreflight
 	}
 	if err := tx.Commit(ctx); err != nil {
