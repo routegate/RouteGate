@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -62,8 +63,24 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal("requires disposable routegate_ci", err)
 	}
 	runtime, runtimeUser := heldIssuanceRuntime(t, f)
-	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser); err != nil {
-		t.Fatal("install protected terminal schema", err)
+	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
+	if migrator == "" {
+		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")
+	}
+	ownerDSN := os.Getenv("ROUTEGATE_TEST_DATABASE_URL")
+	runtimeDSN, err := url.Parse(ownerDSN)
+	if err != nil {
+		t.Fatal("cannot parse disposable PostgreSQL URL")
+	}
+	runtimeDSN.User = url.UserPassword(runtimeUser, runtime.Config().ConnConfig.Password)
+	install := exec.CommandContext(f.ctx, migrator, "--install-held-dispatch-schema")
+	install.Dir = "../.."
+	install.Env = append(os.Environ(),
+		"ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN,
+		"ROUTEGATE_DATABASE_URL="+runtimeDSN.String(),
+	)
+	if err := install.Run(); err != nil {
+		t.Fatal("dedicated migrator failed to install protected terminal schema", err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
