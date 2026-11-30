@@ -235,7 +235,8 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 
 func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, verifier revocations.RemovalVerificationAuthority, signature []byte, token string) {
 	t.Helper()
-	var originalUUID, remainingID, stale string
+	var originalUUID, remainingID, stale, conflictNode string
+	var targetTokens int
 	if err := f.pool.QueryRow(f.ctx, `SELECT vless_uuid::text FROM vpn_accounts WHERE id=$1::uuid`, decision.AccountID).Scan(&originalUUID); err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +254,13 @@ VALUES ($1::uuid,'terminal-target-legacy',NULL),
 		t.Fatal(err)
 	}
 
+	// The shared Reality fixture already owns a device subscription. Include
+	// every active token, not just the two additional tokens above.
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM vpn_subscription_tokens
+WHERE vpn_account_id=$1::uuid AND status='active'`, decision.AccountID).Scan(&targetTokens); err != nil || targetTokens < 2 {
+		t.Fatal("target subscriptions not prepared", err)
+	}
+
 	runtime, _ := heldIssuanceRuntime(t, f)
 	var denied *pgconn.PgError
 	_, err := runtime.Exec(f.ctx, `SELECT routegate_dispatch.confirm_held_removal($1::uuid,'{}'::jsonb,NULL,NULL)`, f.operation)
@@ -260,14 +268,20 @@ VALUES ($1::uuid,'terminal-target-legacy',NULL),
 		t.Fatal("ordinary runtime could invoke terminal writer", err)
 	}
 
+	// This Reality fixture has only the source node. Create the independent
+	// conflict node here instead of relying on the transfer fixture's target.
+	if err := f.pool.QueryRow(f.ctx, `INSERT INTO servers(name,status)
+VALUES ('terminal-conflict-node','active') RETURNING id::text`).Scan(&conflictNode); err != nil {
+		t.Fatal("create terminal conflict node", err)
+	}
 	// A stale active version on another node prevents retirement at commit,
 	// after the coordinator has attempted all the terminal writes.
 	if err := f.pool.QueryRow(f.ctx, `INSERT INTO config_versions(server_id,version,config_hash,status,rendered_config)
 VALUES($1::uuid,1,'stale-terminal-test','applied',jsonb_build_object('vpnAccounts',
-  jsonb_build_array(jsonb_build_object('vlessUuid',$2::text)))) RETURNING id::text`, f.target, originalUUID).Scan(&stale); err != nil {
+  jsonb_build_array(jsonb_build_object('vlessUuid',$2::text)))) RETURNING id::text`, conflictNode, originalUUID).Scan(&stale); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`, f.target, stale); err != nil {
+	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`, conflictNode, stale); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
@@ -277,15 +291,15 @@ VALUES($1::uuid,1,'stale-terminal-test','applied',jsonb_build_object('vpnAccount
 	var rolledBack bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
 AND s.active_config_version_id=r.baseline_version_id AND a.vless_uuid=$2::uuid AND a.status=r.account_status
-AND (SELECT count(*) FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='active')=2
+AND (SELECT count(*) FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='active')=$3
 AND NOT EXISTS (SELECT 1 FROM routegate_dispatch.confirmed_removals c WHERE c.operation_id=r.id)
 AND NOT EXISTS (SELECT 1 FROM routegate_dispatch.retired_vless_credentials x WHERE x.operation_id=r.id)
 FROM vpn_credential_revocations r JOIN servers s ON s.id=r.server_id JOIN vpn_accounts a ON a.id=r.vpn_account_id
 JOIN routegate_dispatch.held_removals h ON h.operation_id=r.id JOIN config_apply_jobs j ON j.id=h.job_id
-WHERE r.id=$1::uuid`, f.operation, originalUUID).Scan(&rolledBack); err != nil || !rolledBack {
+WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack); err != nil || !rolledBack {
 		t.Fatal("failed confirmation left a partial terminal state", err)
 	}
-	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=NULL WHERE id=$1::uuid`, f.target); err != nil {
+	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=NULL WHERE id=$1::uuid`, conflictNode); err != nil {
 		t.Fatal(err)
 	}
 	confirmed, err := f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
@@ -303,7 +317,8 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID).Scan(&rolledBack); err != nil |
 AND s.active_config_version_id=v.id AND v.status='applied' AND v.pinned AND v.applied_at=c.confirmed_at
 AND a.status='revoked' AND a.vless_uuid<>$2::uuid AND x.digest=sha256(uuid_send($2::uuid))
 AND (v.client_settings->'accounts' ? ($3::uuid)::text) AND NOT (v.client_settings->'accounts' ? a.id::text)
-AND (SELECT count(*) FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='revoked')=2
+AND (SELECT count(*) FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='revoked')=$4
+AND NOT EXISTS(SELECT 1 FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='active')
 AND EXISTS(SELECT 1 FROM vpn_subscription_tokens WHERE vpn_account_id=$3::uuid AND status='active')
 AND (SELECT count(*) FROM vpn_credential_revocation_events WHERE operation_id=r.id AND action='confirmed')=1,
 e.evidence
@@ -312,7 +327,7 @@ JOIN routegate_dispatch.held_removals h ON h.operation_id=r.id JOIN config_apply
 JOIN config_versions v ON v.id=h.version_id JOIN routegate_dispatch.confirmed_removals c ON c.operation_id=r.id
 JOIN routegate_dispatch.removal_results e ON e.operation_id=r.id
 JOIN routegate_dispatch.retired_vless_credentials x ON x.operation_id=r.id
-WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID).Scan(&exact, &report); err != nil || !exact {
+WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID, targetTokens).Scan(&exact, &report); err != nil || !exact {
 		t.Fatal("terminal state did not agree with evidence, applied membership or subscriptions", err)
 	}
 	if err := f.svc.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
