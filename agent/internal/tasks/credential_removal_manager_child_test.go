@@ -27,6 +27,7 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 	}
 	var input struct {
 		ManagerURL, Token string
+		ResultAckFault    string
 		Fixture           tasks.ManagerPreparedRealityFixture
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
@@ -69,8 +70,13 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				ServiceControlEnabled: true, ExperimentalRuntimeMutationFencing: true,
 				ExperimentalCredentialRemoval: true,
 			}, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
-			if err := runner.Run(ctx, true); err != nil {
-				return zero, isolatedRunnerFailure(err)
+			firstErr := runner.Run(ctx, true)
+			if input.ResultAckFault == "none" {
+				if firstErr != nil {
+					return zero, isolatedRunnerFailure(firstErr)
+				}
+			} else if firstErr == nil || firstErr.Error() != "credential removal result was not acknowledged" {
+				return zero, errors.New("Runner did not surface the injected result acknowledgement failure")
 			}
 			path := filepath.Join(tasks.DefaultRuntimeMutationDir, task.CredentialRemoval.OperationID+".json")
 			before, err := os.ReadFile(path)
@@ -89,6 +95,15 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 			after, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(before, after) {
 				return zero, errors.New("completed receipt changed during second Runner cycle")
+			}
+			if input.ResultAckFault == "before_result_commit" {
+				if err := runner.Run(ctx, true); err != nil {
+					return zero, isolatedRunnerFailure(err)
+				}
+				after, err = os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					return zero, errors.New("completed receipt changed after acknowledged replay")
+				}
 			}
 			return receipt.Report, nil
 		})

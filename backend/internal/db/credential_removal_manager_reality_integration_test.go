@@ -24,6 +24,14 @@ import (
 )
 
 func TestCredentialRemovalManagerAgentReality(t *testing.T) {
+	for _, fault := range []string{"none", "before_result_commit", "after_result_commit"} {
+		t.Run(fault, func(t *testing.T) {
+			runCredentialRemovalManagerAgentReality(t, fault)
+		})
+	}
+}
+
+func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	agentBinary, singBox := os.Getenv("ROUTEGATE_TEST_REMOVAL_AGENT_BINARY"), os.Getenv("ROUTEGATE_TEST_SING_BOX")
 	if os.Getenv("ROUTEGATE_TEST_HELD_ROLE_REHEARSAL") != "1" || agentBinary == "" || singBox == "" || os.Getenv("ROUTEGATE_TEST_REMOVAL_SYSTEMD") != "1" {
 		t.Skip("requires the disposable Manager/Agent systemd runner")
@@ -87,6 +95,7 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
 	var heartbeats, polls, claims, results atomic.Int32
+	var faultInjected atomic.Bool
 	httpManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/agent/heartbeat":
@@ -97,7 +106,20 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 			claims.Add(1)
 		default:
 			if strings.HasSuffix(r.URL.Path, "/result") {
-				results.Add(1)
+				if results.Add(1) == 1 && fault != "none" {
+					if fault == "after_result_commit" {
+						// Commit through the real handler, then hide its acknowledgement.
+						committed := httptest.NewRecorder()
+						mux.ServeHTTP(committed, r)
+						if committed.Code != http.StatusNoContent {
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+					}
+					faultInjected.Store(true)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 			}
 		}
 		mux.ServeHTTP(w, r)
@@ -116,8 +138,9 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 	}
 	input, err := json.Marshal(struct {
 		ManagerURL, Token string
+		ResultAckFault    string
 		Fixture           any
-	}{httpManager.URL, token, struct {
+	}{httpManager.URL, token, fault, struct {
 		BaselineRuntime json.RawMessage           `json:"baselineRuntime"`
 		PublicKey       string                    `json:"publicKey"`
 		Task            *agents.AgentDeliveryTask `json:"task"`
@@ -134,8 +157,13 @@ func TestCredentialRemovalManagerAgentReality(t *testing.T) {
 		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
-	if heartbeats.Load() != 2 || polls.Load() != 2 || claims.Load() != 2 || results.Load() != 1 {
-		t.Fatal("expected two full Runner cycles and exactly one result delivery", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
+	cycles, deliveries := int32(2), int32(1)
+	if fault == "before_result_commit" {
+		cycles, deliveries = 3, 2
+	}
+	if heartbeats.Load() != cycles || polls.Load() != cycles || claims.Load() != cycles || results.Load() != deliveries ||
+		faultInjected.Load() != (fault != "none") {
+		t.Fatal("Runner replay or result acknowledgement fault counts differ", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
 	}
 	// Sign only after the child verified real session termination, cached UUID
 	// refusal and survivor traffic. This remains an isolated verifier fixture.
@@ -302,10 +330,27 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=NULL WHERE id=$1::uuid`, conflictNode); err != nil {
 		t.Fatal(err)
 	}
-	confirmed, err := f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
-	if err != nil {
-		t.Fatal("confirm held removal", err)
+	// Two callers can race after a coordinator loses its response. Both must
+	// read one committed confirmation time and produce one audit transition.
+	type confirmation struct {
+		at  time.Time
+		err error
 	}
+	start := make(chan struct{})
+	outcomes := make(chan confirmation, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			at, err := f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
+			outcomes <- confirmation{at, err}
+		}()
+	}
+	close(start)
+	first, second := <-outcomes, <-outcomes
+	if first.err != nil || second.err != nil || first.at.IsZero() || !first.at.Equal(second.at) {
+		t.Fatal("concurrent terminal confirmation differs", first.err, second.err)
+	}
+	confirmed := first.at
 	again, err := f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
 	if err != nil || confirmed.IsZero() || !again.Equal(confirmed) {
 		t.Fatal("confirmation replay rewrote its timestamp", err)
@@ -342,4 +387,5 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID, targetTokens).Scan
 	if !errors.As(err, &denied) || denied.Code != "P0141" || denied.Message != "retired VLESS credential cannot be used" {
 		t.Fatal("old UUID passed the retirement fence after reservation release", err)
 	}
+	t.Log("terminal rollback, concurrent confirmation, exact replay and retired UUID fence verified")
 }
