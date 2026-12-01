@@ -350,6 +350,10 @@ func (c *Client) doJSON(ctx context.Context, method, path, bearer string, body a
 }
 
 func (c *Client) doJSONExpect(ctx context.Context, method, path, bearer string, body any, out any, expectedStatus int) error {
+	return c.doJSONExpectLimit(ctx, method, path, bearer, body, out, expectedStatus, 0)
+}
+
+func (c *Client) doJSONExpectLimit(ctx context.Context, method, path, bearer string, body any, out any, expectedStatus int, responseLimit int64) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -389,6 +393,16 @@ func (c *Client) doJSONExpect(ctx context.Context, method, path, bearer string, 
 	if out == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
+	}
+	if responseLimit > 0 {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+		if err != nil {
+			return err
+		}
+		if int64(len(data)) > responseLimit {
+			return fmt.Errorf("manager response exceeds size limit")
+		}
+		return json.Unmarshal(data, out)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return err

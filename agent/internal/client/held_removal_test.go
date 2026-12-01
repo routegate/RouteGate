@@ -2,10 +2,12 @@ package client
 
 import (
 	"context"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/ikaevus/routegate/agent/internal/tasks"
 )
 
 func TestHeldRemovalClaimRequiresExactStatusAndDeadline(t *testing.T) {
@@ -47,5 +49,43 @@ func TestHeldRemovalAcknowledgementRequires204(t *testing.T) {
 		if (err == nil) != (status == 204) {
 			t.Fatalf("status %d: %v", status, err)
 		}
+	}
+}
+
+func TestHeldRemovalRecoveryApprovalRefusesUnexpectedResponse(t *testing.T) {
+	const jobID = "00112233-4455-4677-8899-aabbccddeeff"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"no approval", 204, "", ""},
+		{"unexpected successful status", 202, "", "credential removal recovery approval unavailable"},
+		{"oversized response", 200, strings.Repeat(" ", 16*1024+1), "credential removal recovery approval unavailable"},
+		{"wrong job", 200, `{"decision":{"jobId":"other"}}`, "credential removal recovery approval job mismatch"},
+		{"unsigned decision", 200, `{"decision":{"jobId":"` + jobID + `"}}`, "credential removal recovery observation refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != heldRemovalPath+jobID+"/recovery-approval" ||
+					r.Header.Get("Authorization") != "Bearer fixture" {
+					t.Error("unexpected recovery exchange request")
+				}
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer srv.Close()
+			got, err := New(srv.URL).ObserveHeldRemovalRecovery(context.Background(), "fixture", jobID, tasks.RemovalRecoveryObserver{})
+			var actual string
+			if err != nil {
+				actual = err.Error()
+			}
+			if got != nil || actual != tc.want {
+				t.Fatalf("recovery exchange returned lease=%t err=%q", got != nil, actual)
+			}
+		})
 	}
 }
