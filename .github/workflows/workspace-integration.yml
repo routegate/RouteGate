@@ -10,13 +10,13 @@ permissions:
 
 jobs:
   workspace:
-    name: ${{ matrix.database_role == 'legacy' && 'Browser with Manager and PostgreSQL' || 'Browser with restricted Manager and PostgreSQL' }}
+    name: ${{ matrix.database_role == 'legacy' && 'Browser with Manager and PostgreSQL' || matrix.database_role == 'runtime' && 'Browser with restricted Manager and PostgreSQL' || 'Browser with restored PostgreSQL and restricted Manager' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        database_role: [legacy, runtime]
+        database_role: [legacy, runtime, restored]
     services:
       postgres:
         image: postgres:16
@@ -48,7 +48,7 @@ jobs:
         working-directory: backend
         run: go build -o "$RUNNER_TEMP/routegate-manager" ./cmd/routegate-manager
       - name: Provision restricted Manager connection
-        if: matrix.database_role == 'runtime'
+        if: matrix.database_role != 'legacy'
         working-directory: backend
         run: |
           go build -o "$RUNNER_TEMP/routegate-migrate" ./cmd/routegate-migrate
@@ -63,6 +63,36 @@ jobs:
             "ROUTEGATE_DATABASE_URL=postgres://rg140_workspace_runtime:$password@127.0.0.1:5432/routegate_workspace_e2e?sslmode=disable" \
             'ROUTEGATE_DATABASE_MIGRATION_MODE=external' \
             'ROUTEGATE_E2E_RUNTIME_ROLE=1' >> "$GITHUB_ENV"
+      - name: Rehearse external database restore before Workspace
+        if: matrix.database_role == 'restored'
+        working-directory: backend
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          # Reuse updater restore policy with the PostgreSQL service's client.
+          source ../scripts/routegate-update-core.sh
+          [[ "$POSTGRES_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          migrator="$RUNNER_TEMP/routegate-migrate"
+          timeout 60s "$migrator" --check-runtime
+          backup_dir=$(mktemp -d "$RUNNER_TEMP/routegate-workspace-restore.XXXXXX")
+          trap 'rm -rf -- "$backup_dir"' EXIT
+          printf '%s\n' 'ROUTEGATE_DATABASE_MIGRATION_MODE=external' > "$backup_dir/manager.env"
+          docker exec "$POSTGRES_CONTAINER" pg_dump -U routegate -d routegate_workspace_e2e --format=custom > "$backup_dir/routegate.pgdump"
+          docker exec "$POSTGRES_CONTAINER" psql -U routegate -d routegate_workspace_e2e -X -v ON_ERROR_STOP=1 \
+            -c 'REVOKE SELECT ON public.users FROM rg140_workspace_runtime'
+          if timeout 60s "$migrator" --check-runtime > "$backup_dir/preflight.log" 2>&1; then
+            echo 'Runtime preflight accepted missing grants' >&2
+            exit 1
+          fi
+          grep -q 'requires complete schema-170 runtime privileges' "$backup_dir/preflight.log"
+          pg_restore() {
+            local -a args=("$@")
+            local archive=${args[-1]}
+            unset 'args[-1]'
+            docker exec -i "$POSTGRES_CONTAINER" pg_restore "${args[@]}" < "$archive"
+          }
+          rg_update_restore_database "$backup_dir" 'postgresql:///routegate_workspace_e2e?user=routegate'
+          timeout 60s "$migrator" --check-runtime
       - name: Install browser dependencies
         working-directory: frontend
         run: |
@@ -72,6 +102,6 @@ jobs:
         working-directory: frontend
         run: ROUTEGATE_E2E_MANAGER="$RUNNER_TEMP/routegate-manager" npm run test:workspace-integration
       - name: Verify restricted Manager connection after browser tests
-        if: matrix.database_role == 'runtime'
+        if: matrix.database_role != 'legacy'
         working-directory: backend
         run: timeout 60s "$RUNNER_TEMP/routegate-migrate" --check-runtime
