@@ -167,7 +167,7 @@ BEGIN
     JOIN public.vpn_accounts a ON a.id=r.vpn_account_id AND a.server_id=r.server_id AND a.status=r.account_status
     JOIN public.servers s ON s.id=r.server_id AND s.active_config_version_id=r.baseline_version_id
     JOIN public.config_versions baseline ON baseline.id=r.baseline_version_id
-    WHERE r.id=op AND r.state='prepared'
+    WHERE r.id=op AND r.state='prepared' AND e.evidence->>'state'='succeeded'
       AND traffic_proof->>'operationId'=r.id::text AND traffic_proof->>'audience'=h.audience::text
       AND h.traffic_verifier_key=verification_key
       AND (traffic_proof->>'observedAtUnixMicros')::bigint BETWEEN

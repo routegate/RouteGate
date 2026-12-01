@@ -18,6 +18,12 @@ import (
 )
 
 func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
+	t.Run("success", func(t *testing.T) { testHeldRemovalAgentExchange(t, false) })
+	t.Run("recovery_required", func(t *testing.T) { testHeldRemovalAgentExchange(t, true) })
+}
+
+func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
+	t.Helper()
 	if os.Getenv("ROUTEGATE_TEST_HELD_ROLE_REHEARSAL") != "1" {
 		t.Skip("disposable role rehearsal is opt-in")
 	}
@@ -100,6 +106,11 @@ func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
 		After:  revocations.RuntimeGeneration{InvocationID: strings.Repeat("b", 32), PID: 124, StartedMonotonic: "200"},
 		State:  "succeeded", SessionEffect: "shared_process_restart_observed",
 	}
+	if recovery {
+		report.State, report.Code = "recovery_required", "restart_failed"
+		report.ActiveRuntimeHash, report.ListenerPort = "", 0
+		report.After, report.SessionEffect = revocations.RuntimeGeneration{}, ""
+	}
 	body, err := json.Marshal(report)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +154,7 @@ func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
 	}
 	serve(path, token, body, http.StatusNoContent)
 	serve(path, token, body, http.StatusNoContent)
-	serve(path, token, bytes.Replace(body, []byte(`"pid":124`), []byte(`"pid":125`), 1), http.StatusConflict)
+	serve(path, token, bytes.Replace(body, []byte(`"pid":123`), []byte(`"pid":125`), 1), http.StatusConflict)
 
 	var retained bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
