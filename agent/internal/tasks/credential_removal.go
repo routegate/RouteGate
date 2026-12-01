@@ -32,7 +32,9 @@ func NewCredentialRemovalExecutor(activePath, receiptDir, serverID, agentID stri
 }
 
 type removalReceipt struct {
-	Fingerprint string                  `json:"fingerprint"`
+	Fingerprint  string                  `json:"fingerprint"`
+	Held         bool                    `json:"held,omitempty"`
+	Acknowledged bool                    `json:"acknowledged,omitempty"`
 	Report      CredentialRemovalReport `json:"report"`
 }
 
@@ -189,7 +191,7 @@ func (e CredentialRemovalExecutor) execute(ctx context.Context, task ConfigTask,
 		return deny("runtime_recovery_required")
 	}
 	save := func() error {
-		data, _ := json.Marshal(removalReceipt{Fingerprint: fingerprint, Report: report})
+		data, _ := json.Marshal(removalReceipt{Fingerprint: fingerprint, Held: !deadline.IsZero(), Report: report})
 		return writeRemovalFile(receiptPath, data)
 	}
 	report.State = "prepared"
