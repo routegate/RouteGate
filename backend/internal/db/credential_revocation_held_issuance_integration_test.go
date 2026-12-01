@@ -22,23 +22,24 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	f, authority, decision, private := signedRemovalFixture(t)
 	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
+	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
 	installHeldIssuanceFixture(t, f)
 	data, err := decision.SigningBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
 	signature := ed25519.Sign(private, data)
-	issue := func(svc *revocations.Service) (revocations.HeldRemovalDispatch, error) {
-		return svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, signature)
+	issue := func(c *revocations.HeldRemovalCoordinator) (revocations.HeldRemovalDispatch, error) {
+		return c.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, signature)
 	}
-	if _, err := issue(f.svc); !errors.Is(err, revocations.ErrPreflight) {
+	if _, err := issue(coordinator); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("issuance without a stage was not refused", err)
 	}
 	if _, err := f.svc.StagePreparedCredentialRemoval(f.ctx, f.operation, f.nonce, true); err != nil {
 		t.Fatal(err)
 	}
 	runtime, _ := heldIssuanceRuntime(t, f)
-	if _, err := issue(revocations.NewService(runtime)); !errors.Is(err, revocations.ErrPreflight) {
+	if _, err := issue(heldRemovalCoordinator(t, runtime, authority, verifier)); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("ordinary runtime issued a signed job", err)
 	}
 	denySQL := func(want string, stmt string, args ...any) {
@@ -72,12 +73,12 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	}
 	before := snapshot()
 	otherVerifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
-	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, otherVerifier, signature); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
+	if _, err := heldRemovalCoordinator(t, f.pool, authority, otherVerifier).IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, signature); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
 		t.Fatal("substituted verifier allocated held work", err)
 	}
 	forged := append([]byte(nil), signature...)
 	forged[0] ^= 1
-	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, forged); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
+	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, forged); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
 		t.Fatal("forged decision allocated held work", err)
 	}
 
@@ -87,7 +88,7 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
  FOR EACH ROW EXECUTE FUNCTION rg176_fixture_abort()`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := issue(f.svc); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
+	if _, err := issue(coordinator); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
 		t.Fatal("failure after writes left a receipt, version, job or counter change", err)
 	}
 	if _, err := f.pool.Exec(f.ctx, "DROP TRIGGER rg176_fixture_abort ON servers; DROP FUNCTION rg176_fixture_abort()"); err != nil {
@@ -100,7 +101,7 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	results := make(chan outcome, 2)
 	for range 2 {
 		go func() {
-			receipt, err := issue(f.svc)
+			receipt, err := issue(coordinator)
 			results <- outcome{receipt, err}
 		}()
 	}
@@ -139,14 +140,14 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	}
 	// An exact retry after a lost response reads the original receipt only.
 	committed := snapshot()
-	if receipt, err := issue(f.svc); err != nil || receipt != want || snapshot() != committed {
+	if receipt, err := issue(coordinator); err != nil || receipt != want || snapshot() != committed {
 		t.Fatal("receipt readback reissued work", err)
 	}
 	// Replay still requires the current human authority, not stale context roles.
 	if _, err := f.pool.Exec(f.ctx, `DELETE FROM user_roles WHERE user_id=$1::uuid`, decision.ActorID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := issue(f.svc); !errors.Is(err, revocations.ErrPreflight) || snapshot() != committed {
+	if _, err := issue(coordinator); !errors.Is(err, revocations.ErrPreflight) || snapshot() != committed {
 		t.Fatal("revoked human authority read back an issuance", err)
 	}
 	down, err := os.ReadFile("testdata/held_dispatch/issuance.down.sql")
@@ -230,4 +231,13 @@ func newHeldRemovalTrafficVerifier(t *testing.T, audience string) (revocations.R
 		t.Fatal(err)
 	}
 	return authority, private
+}
+
+func heldRemovalCoordinator(t *testing.T, pool *pgxpool.Pool, dispatch revocations.RemovalDispatchAuthority, verifier revocations.RemovalVerificationAuthority) *revocations.HeldRemovalCoordinator {
+	t.Helper()
+	coordinator, err := revocations.NewHeldRemovalCoordinator(pool, dispatch, verifier)
+	if err != nil {
+		t.Fatal("configure disposable removal coordinator", err)
+	}
+	return coordinator
 }

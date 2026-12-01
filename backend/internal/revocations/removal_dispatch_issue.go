@@ -21,7 +21,8 @@ type HeldRemovalDispatch struct {
 // IssueHeldRemovalDispatch is for the isolated trusted coordinator connection.
 // The ordinary runtime role cannot read or write the issuance schema. A held
 // job is invisible to normal Agent polling and has no execution authority.
-func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, nonce string, authority RemovalDispatchAuthority, verification RemovalVerificationAuthority, signature []byte) (HeldRemovalDispatch, error) {
+func (c *HeldRemovalCoordinator) IssueHeldRemovalDispatch(ctx context.Context, operationID, nonce string, signature []byte) (HeldRemovalDispatch, error) {
+	s, authority, verification := c.service, c.dispatch, c.verification
 	var zero HeldRemovalDispatch
 	u, ok := auth.UserFromContext(ctx)
 	actorID, actorErr := authenticatedRevocationActor(ctx)

@@ -12,7 +12,8 @@ import (
 // ConfirmHeldRemoval is an internal operation for the trusted coordinator
 // connection. The separately provisioned verifier attests to traffic on the
 // exact held operation. An exact retry only returns the existing timestamp.
-func (s *Service) ConfirmHeldRemoval(ctx context.Context, proof RemovalVerificationProof, authority RemovalVerificationAuthority, signature []byte) (time.Time, error) {
+func (c *HeldRemovalCoordinator) ConfirmHeldRemoval(ctx context.Context, proof RemovalVerificationProof, signature []byte) (time.Time, error) {
+	s, authority := c.service, c.verification
 	if err := verifyRemovalVerificationSignature(proof, authority, signature); err != nil {
 		return time.Time{}, err
 	}

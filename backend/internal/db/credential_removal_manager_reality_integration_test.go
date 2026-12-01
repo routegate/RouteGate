@@ -60,6 +60,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
 	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
+	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
 	var database string
 	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
 		t.Fatal("requires disposable routegate_ci", err)
@@ -108,7 +109,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, ed25519.Sign(private, message)); err != nil {
+	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, message)); err != nil {
 		t.Fatal(err)
 	}
 	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
@@ -200,7 +201,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
  JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
 		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
 	}
-	testRemovalTerminalCommit(t, f, runtime, decision, proof, verifier, signature, token)
+	testRemovalTerminalCommit(t, f, runtime, coordinator, decision, proof, signature, token)
 }
 
 func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
@@ -279,7 +280,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	return proof, sign(proof, private)
 }
 
-func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, verifier revocations.RemovalVerificationAuthority, signature []byte, token string) {
+func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string) {
 	t.Helper()
 	var originalUUID, remainingID, stale, conflictNode string
 	var targetTokens int
@@ -329,7 +330,7 @@ VALUES($1::uuid,1,'stale-terminal-test','applied',jsonb_build_object('vpnAccount
 	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`, conflictNode, stale); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
+	_, err = coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
 	if !errors.As(err, &denied) || denied.Code != "P0141" || denied.Message != "VLESS credential remains in an account, active config, or open job" {
 		t.Fatal("expected terminal commit to fail at the retirement fence", err)
 	}
@@ -358,7 +359,7 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 	for i := 0; i < 2; i++ {
 		go func() {
 			<-start
-			at, err := f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
+			at, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
 			outcomes <- confirmation{at, err}
 		}()
 	}
@@ -368,7 +369,7 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 		t.Fatal("concurrent terminal confirmation differs", first.err, second.err)
 	}
 	confirmed := first.at
-	again, err := f.svc.ConfirmHeldRemoval(f.ctx, proof, verifier, signature)
+	again, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
 	if err != nil || confirmed.IsZero() || !again.Equal(confirmed) {
 		t.Fatal("confirmation replay rewrote its timestamp", err)
 	}
