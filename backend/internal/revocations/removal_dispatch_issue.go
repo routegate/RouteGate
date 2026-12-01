@@ -1,6 +1,7 @@
 package revocations
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -21,12 +22,14 @@ type HeldRemovalDispatch struct {
 // IssueHeldRemovalDispatch is for the isolated trusted coordinator connection.
 // The ordinary runtime role cannot read or write the issuance schema. A held
 // job is invisible to normal Agent polling and has no execution authority.
-func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, nonce string, authority RemovalDispatchAuthority, signature []byte) (HeldRemovalDispatch, error) {
+func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, nonce string, authority RemovalDispatchAuthority, verification RemovalVerificationAuthority, signature []byte) (HeldRemovalDispatch, error) {
 	var zero HeldRemovalDispatch
 	u, ok := auth.UserFromContext(ctx)
 	actorID, actorErr := authenticatedRevocationActor(ctx)
 	if !ok || actorErr != nil || actorID != u.ID || !evidenceID.MatchString(operationID) ||
-		!validRemovalHash(nonce) || len(authority.key) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
+		!validRemovalHash(nonce) || len(authority.key) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize ||
+		verification.audience != authority.audience || len(verification.key) != ed25519.PublicKeySize ||
+		bytes.Equal(verification.key, authority.key) {
 		return zero, ErrPreflight
 	}
 	pinned, err := s.InspectPreparedRemovalIntegrity(ctx, operationID)
@@ -47,15 +50,16 @@ func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, non
 	var receipt HeldRemovalDispatch
 	var savedDigest []byte
 	var actor, session, savedNonce, audience string
-	var savedKey []byte
+	var savedKey, savedVerificationKey []byte
 	err = tx.QueryRow(ctx, `SELECT h.version_id::text,h.job_id::text,h.version_number,h.signature_digest,
- h.audience::text,h.verifier_key,a.actor_user_id::text,a.actor_session_id::text,a.nonce
+ h.audience::text,h.verifier_key,h.traffic_verifier_key,a.actor_user_id::text,a.actor_session_id::text,a.nonce
  FROM routegate_dispatch.held_removals h JOIN vpn_credential_removal_dispatch_authorizations a USING (operation_id)
  WHERE h.operation_id=$1::uuid AND h.server_id=$2::uuid`, operationID, pinned.ServerID).Scan(
-		&receipt.VersionID, &receipt.JobID, &receipt.VersionNumber, &savedDigest, &audience, &savedKey, &actor, &session, &savedNonce)
+		&receipt.VersionID, &receipt.JobID, &receipt.VersionNumber, &savedDigest, &audience, &savedKey, &savedVerificationKey, &actor, &session, &savedNonce)
 	if err == nil {
 		if actor != u.ID || session != u.SessionID || audience != authority.audience ||
 			subtle.ConstantTimeCompare(savedKey, authority.key) != 1 ||
+			subtle.ConstantTimeCompare(savedVerificationKey, verification.key) != 1 ||
 			subtle.ConstantTimeCompare([]byte(savedNonce), []byte(nonce)) != 1 ||
 			subtle.ConstantTimeCompare(savedDigest, digest[:]) != 1 ||
 			lockRemovalDispatchActor(ctx, tx, u) != nil {
@@ -74,9 +78,9 @@ func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, non
 		return zero, ErrPreflight
 	}
 	err = tx.QueryRow(ctx, `SELECT version_id::text, job_id::text, version_number
- FROM routegate_dispatch.issue_held_removal($1::uuid,$2::uuid,$3,$4,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10)`,
+ FROM routegate_dispatch.issue_held_removal($1::uuid,$2::uuid,$3,$4,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10,$11)`,
 		operationID, gate.ServerID, next, digest[:], gate.VersionID, gate.JobID,
-		u.ID, u.SessionID, authority.audience, []byte(authority.key)).Scan(
+		u.ID, u.SessionID, authority.audience, []byte(authority.key), []byte(verification.key)).Scan(
 		&receipt.VersionID, &receipt.JobID, &receipt.VersionNumber)
 	if err != nil {
 		return zero, ErrPreflight

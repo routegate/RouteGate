@@ -31,7 +31,7 @@ BEGIN
  IF TG_OP<>'DELETE' THEN PERFORM routegate_revocation_node_guard(NEW.server_id);RETURN NEW; END IF; RETURN OLD;
 END; $$;
 DROP FUNCTION public.routegate_matches_held_removal(text,uuid,uuid,jsonb);
-DROP FUNCTION routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea);
+DROP FUNCTION routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea);
 DROP TABLE routegate_dispatch.held_removals;
 DROP FUNCTION routegate_dispatch.reject_receipt_mutation();
 DROP SCHEMA routegate_dispatch;

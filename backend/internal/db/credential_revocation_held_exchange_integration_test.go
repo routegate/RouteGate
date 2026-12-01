@@ -26,6 +26,7 @@ func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, authority, decision, private := signedRemovalFixtureWithToken(t, agents.HashToken(token))
+	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	installHeldIssuanceFixture(t, f)
 	sql, err := os.ReadFile("testdata/held_dispatch/exchange.up.sql")
 	if err != nil {
@@ -41,7 +42,7 @@ func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, ed25519.Sign(private, data)); err != nil {
+	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, ed25519.Sign(private, data)); err != nil {
 		t.Fatal(err)
 	}
 	runtime, _ := heldIssuanceRuntime(t, f)

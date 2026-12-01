@@ -14,6 +14,7 @@ CREATE TABLE routegate_dispatch.held_removals (
  signature_digest bytea NOT NULL CHECK (octet_length(signature_digest)=32),
  audience uuid NOT NULL,
  verifier_key bytea NOT NULL CHECK (octet_length(verifier_key)=32),
+ traffic_verifier_key bytea NOT NULL CHECK (octet_length(traffic_verifier_key)=32 AND traffic_verifier_key<>verifier_key),
  writer_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
  issued_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -132,7 +133,7 @@ CREATE TRIGGER rg176_retain_reservation BEFORE UPDATE OF state ON public.vpn_cre
 CREATE FUNCTION routegate_dispatch.issue_held_removal(
     op uuid, node uuid, next_version integer, signed_digest bytea,
     candidate uuid, apply_job uuid, actor uuid, actor_session uuid,
-    deployment uuid, signing_key bytea
+    deployment uuid, signing_key bytea, traffic_key bytea
 )
 RETURNS TABLE(version_id uuid, job_id uuid, version_number integer)
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
@@ -140,9 +141,9 @@ DECLARE
     receipt routegate_dispatch.held_removals%ROWTYPE;
 BEGIN
     INSERT INTO routegate_dispatch.held_removals
-        (operation_id, server_id, version_id, job_id, version_number, signature_digest, audience, verifier_key)
+        (operation_id, server_id, version_id, job_id, version_number, signature_digest, audience, verifier_key, traffic_verifier_key)
     SELECT s.operation_id, node, s.candidate_version_id, s.apply_job_id,
-           next_version, signed_digest, deployment, signing_key
+           next_version, signed_digest, deployment, signing_key, traffic_key
     FROM public.vpn_credential_removal_dispatch_stages s
     JOIN public.vpn_credential_removal_dispatch_authorizations a USING (operation_id)
     WHERE s.operation_id = op AND s.candidate_version_id = candidate AND s.apply_job_id = apply_job
@@ -167,4 +168,4 @@ BEGIN
     RETURN QUERY SELECT receipt.version_id, receipt.job_id, receipt.version_number;
 END;
 $$;
-REVOKE ALL ON FUNCTION routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea) FROM PUBLIC;
+REVOKE ALL ON FUNCTION routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea) FROM PUBLIC;

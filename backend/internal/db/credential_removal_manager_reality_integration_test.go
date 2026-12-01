@@ -58,6 +58,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal(err)
 	}
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
+	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	var database string
 	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
 		t.Fatal("requires disposable routegate_ci", err)
@@ -106,7 +107,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, ed25519.Sign(private, message)); err != nil {
+	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, ed25519.Sign(private, message)); err != nil {
 		t.Fatal(err)
 	}
 	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
@@ -187,7 +188,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	// Sign only after the child verified real session termination, cached UUID
 	// refusal and survivor traffic. This remains an isolated verifier fixture.
-	proof, verifier, signature := checkRemovalTerminalEvidence(t, f, decision.Audience, private)
+	proof, signature := checkRemovalTerminalEvidence(t, f, decision.Audience, private, verifierPrivate, verifier)
 	var retained bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
  AND s.active_config_version_id=r.baseline_version_id
@@ -201,7 +202,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	testRemovalTerminalCommit(t, f, runtime, decision, proof, verifier, signature, token)
 }
 
-func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey ed25519.PrivateKey) (revocations.RemovalVerificationProof, revocations.RemovalVerificationAuthority, []byte) {
+func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
 	t.Helper()
 	var report []byte
 	var now time.Time
@@ -210,14 +211,6 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 		t.Fatal(err)
 	}
 	digest, err := revocations.RuntimeDigest(report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authority, err := revocations.NewRemovalVerificationAuthority(audience, public)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +235,10 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	}
 	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, dispatchAuthority, sign(proof, dispatchKey)); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("dispatch signer was allowed to verify its own operation", err)
+	}
+	otherAuthority, otherKey := newHeldRemovalTrafficVerifier(t, audience)
+	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, otherAuthority, sign(proof, otherKey)); !errors.Is(err, revocations.ErrPreflight) {
+		t.Fatal("a verifier not pinned at issuance was allowed to confirm removal", err)
 	}
 	badSignature := bytes.Clone(sign(proof, private))
 	badSignature[0] ^= 1
@@ -278,7 +275,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 			}
 		})
 	}
-	return proof, authority, sign(proof, private)
+	return proof, sign(proof, private)
 }
 
 func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, verifier revocations.RemovalVerificationAuthority, signature []byte, token string) {

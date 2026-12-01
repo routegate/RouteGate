@@ -94,18 +94,18 @@ func verifyHeldRemovalTerminalEvidence(ctx context.Context, tx pgx.Tx, proof Rem
 	if err != nil || held.binding.OperationID != proof.OperationID {
 		return ErrPreflight
 	}
-	var report, dispatchKey []byte
+	var report, dispatchKey, verificationKey []byte
 	var audience string
 	var received, now time.Time
 	var remaining bool
 	err = tx.QueryRow(ctx, `
-SELECT e.evidence, h.verifier_key, h.audience::text, e.received_at, clock_timestamp(),
+SELECT e.evidence, h.verifier_key, h.traffic_verifier_key, h.audience::text, e.received_at, clock_timestamp(),
  jsonb_path_exists(v.rendered_config, '$.singBox.inbounds[*] ? (@.type == "vless").users[0]')
 FROM routegate_dispatch.removal_results e
 JOIN routegate_dispatch.held_removals h USING(operation_id)
 JOIN public.config_versions v ON v.id=h.version_id
-WHERE e.operation_id=$1::uuid`, proof.OperationID).Scan(&report, &dispatchKey, &audience, &received, &now, &remaining)
-	if err != nil || audience != authority.audience || bytes.Equal(dispatchKey, authority.key) {
+WHERE e.operation_id=$1::uuid`, proof.OperationID).Scan(&report, &dispatchKey, &verificationKey, &audience, &received, &now, &remaining)
+	if err != nil || audience != authority.audience || bytes.Equal(dispatchKey, authority.key) || !bytes.Equal(verificationKey, authority.key) {
 		return ErrPreflight
 	}
 	if _, err := VerifySuccess(report, held.binding); err != nil {

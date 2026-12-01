@@ -169,7 +169,7 @@ BEGIN
     JOIN public.config_versions baseline ON baseline.id=r.baseline_version_id
     WHERE r.id=op AND r.state='prepared'
       AND traffic_proof->>'operationId'=r.id::text AND traffic_proof->>'audience'=h.audience::text
-      AND h.verifier_key<>verification_key
+      AND h.traffic_verifier_key=verification_key
       AND (traffic_proof->>'observedAtUnixMicros')::bigint BETWEEN
           (extract(epoch FROM GREATEST(e.received_at,confirmed - interval '2 minutes'))*1000000)::bigint AND
           (extract(epoch FROM confirmed)*1000000)::bigint

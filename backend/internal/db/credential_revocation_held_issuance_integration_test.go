@@ -20,6 +20,7 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 		t.Skip("disposable role rehearsal is opt-in")
 	}
 	f, authority, decision, private := signedRemovalFixture(t)
+	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	installHeldIssuanceFixture(t, f)
 	data, err := decision.SigningBytes()
 	if err != nil {
@@ -27,7 +28,7 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	}
 	signature := ed25519.Sign(private, data)
 	issue := func(svc *revocations.Service) (revocations.HeldRemovalDispatch, error) {
-		return svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, signature)
+		return svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, signature)
 	}
 	if _, err := issue(f.svc); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("issuance without a stage was not refused", err)
@@ -71,7 +72,7 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	before := snapshot()
 	forged := append([]byte(nil), signature...)
 	forged[0] ^= 1
-	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, forged); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
+	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, forged); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
 		t.Fatal("forged decision allocated held work", err)
 	}
 
@@ -211,4 +212,17 @@ func heldIssuanceRuntime(t *testing.T, f dispatchGateFixture) (*pgxpool.Pool, st
 		t.Fatal(err)
 	}
 	return runtime, role
+}
+
+func newHeldRemovalTrafficVerifier(t *testing.T, audience string) (revocations.RemovalVerificationAuthority, ed25519.PrivateKey) {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := revocations.NewRemovalVerificationAuthority(audience, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authority, private
 }
