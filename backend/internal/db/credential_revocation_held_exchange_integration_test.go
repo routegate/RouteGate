@@ -43,6 +43,15 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	if _, err = f.pool.Exec(f.ctx, string(sql)); err != nil {
 		t.Fatal(err)
 	}
+	if recovery {
+		sql, err := os.ReadFile("testdata/held_dispatch/recovery.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.pool.Exec(f.ctx, string(sql)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := f.svc.StagePreparedCredentialRemoval(f.ctx, f.operation, f.nonce, true); err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +172,9 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
  JOIN vpn_credential_revocations r ON r.id=h.operation_id JOIN config_apply_jobs j ON j.id=h.job_id
  JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation, body).Scan(&retained); err != nil || !retained {
 		t.Fatal("result changed held state, active config, reservation or retained evidence", err)
+	}
+	if recovery {
+		testFreshRemovalRecoveryApproval(t, f, coordinator, decision, private, body)
 	}
 	down, err := os.ReadFile("testdata/held_dispatch/exchange.down.sql")
 	if err != nil {

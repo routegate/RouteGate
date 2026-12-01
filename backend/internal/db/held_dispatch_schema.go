@@ -9,7 +9,7 @@ import (
 )
 
 // Keep the tested SQL as the single source for the owner-only installation.
-//go:embed testdata/held_dispatch/issuance.up.sql testdata/held_dispatch/exchange.up.sql testdata/held_dispatch/retirement.up.sql testdata/held_dispatch/terminal.up.sql
+//go:embed testdata/held_dispatch/issuance.up.sql testdata/held_dispatch/exchange.up.sql testdata/held_dispatch/retirement.up.sql testdata/held_dispatch/terminal.up.sql testdata/held_dispatch/recovery.up.sql
 var heldDispatchSQL embed.FS
 
 // InstallHeldDispatchSchema installs the complete protected schema in one
@@ -35,7 +35,7 @@ func InstallHeldDispatchSchema(ctx context.Context, owner *pgxpool.Pool, runtime
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog, public, pg_temp"); err != nil {
 		return err
 	}
-	for _, step := range []string{"issuance", "exchange", "retirement", "terminal"} {
+	for _, step := range []string{"issuance", "exchange", "retirement", "terminal", "recovery"} {
 		sql, err := heldDispatchSQL.ReadFile("testdata/held_dispatch/" + step + ".up.sql")
 		if err != nil {
 			return err
