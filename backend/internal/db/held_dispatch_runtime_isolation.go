@@ -23,11 +23,24 @@ const heldDispatchNamespaceAccess = `
 		  AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE,CREATE')
 	)`
 
+// ErrHeldDispatchRequiresExternalMigrations stops legacy startup before it
+// attempts schema changes against an installation with protected revocation.
+var ErrHeldDispatchRequiresExternalMigrations = errors.New("held-removal dispatch requires external database migrations")
+
+// CheckHeldDispatchStartup checks both the migration mode and runtime login.
+func CheckHeldDispatchStartup(ctx context.Context, pool *pgxpool.Pool, externalMigrations bool) error {
+	return checkHeldDispatchRuntimeIsolation(ctx, pool, externalMigrations)
+}
+
 // CheckHeldDispatchRuntimeIsolation is safe and read-only on every startup.
 // Existing canonical RG-140 <=170 intentionally has no dispatch schema.
 // Once a future separately owned schema exists, this check refuses to serve
 // until the runtime connection is independently isolated from its owner.
 func CheckHeldDispatchRuntimeIsolation(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkHeldDispatchRuntimeIsolation(ctx, pool, true)
+}
+
+func checkHeldDispatchRuntimeIsolation(ctx context.Context, pool *pgxpool.Pool, externalMigrations bool) error {
 	var exists bool
 	if err := pool.QueryRow(ctx,`SELECT EXISTS(
 		SELECT 1 FROM pg_namespace WHERE nspname='routegate_dispatch'
@@ -36,6 +49,9 @@ func CheckHeldDispatchRuntimeIsolation(ctx context.Context, pool *pgxpool.Pool) 
 	}
 	if !exists {
 		return nil
+	}
+	if !externalMigrations {
+		return ErrHeldDispatchRequiresExternalMigrations
 	}
 	// A private schema is only safe when the ordinary runtime also passes the
 	// shared external-role ownership/administrative-authority boundary.

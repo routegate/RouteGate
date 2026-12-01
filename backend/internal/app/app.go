@@ -45,16 +45,16 @@ func (a *App) Start(ctx context.Context) error {
 
 	a.pool = pool
 
-	// Reject a dangerously owned protected namespace BEFORE attempting
-	// migrations. A second check after migrations catches new exposure.
-	if err := db.CheckHeldDispatchRuntimeIsolation(ctx, pool); err != nil {
+	migrationMode := strings.ToLower(strings.TrimSpace(a.cfg.DatabaseMigrationMode))
+	// Refuse startup DDL when the protected schema requires external migrations.
+	if err := db.CheckHeldDispatchStartup(ctx, pool, migrationMode == "external"); err != nil {
 		return err
 	}
 
 	// Default startup mode preserves all existing legacy installations.
 	// The opt-in 'external' mode performs only a read-only migration-history
 	// check, so a least-privileged Manager cannot issue schema DDL.
-	switch strings.ToLower(strings.TrimSpace(a.cfg.DatabaseMigrationMode)) {
+	switch migrationMode {
 	case "", "startup":
 		if err := db.Migrate(ctx, pool, "migrations", a.logger); err != nil {
 			return err

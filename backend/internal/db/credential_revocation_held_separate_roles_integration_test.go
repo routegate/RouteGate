@@ -124,6 +124,12 @@ func TestCredentialRemovalHeldDispatchSeparateRolesRehearsal(t *testing.T) {
 	if err=RequireAppliedMigrations(ctx,login,"../../migrations");err!=nil {
 		t.Fatal("read-only external migration preflight failed on true runtime login",err)
 	}
+	if err := CheckHeldDispatchStartup(ctx, login, false); !errors.Is(err, ErrHeldDispatchRequiresExternalMigrations) {
+		t.Fatal("protected schema accepted startup migrations under the restricted login", err)
+	}
+	if err := CheckHeldDispatchStartup(ctx, login, true); err != nil {
+		t.Fatal("protected schema refused external migrations under the restricted login", err)
+	}
 	if err=CheckHeldDispatchRuntimeIsolation(ctx,login);err!=nil {
 		t.Fatal("isolated runtime role was falsely rejected",err)
 	}
