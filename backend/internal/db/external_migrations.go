@@ -31,6 +31,16 @@ func ValidateDedicatedMigrationURLs(migratorURL, runtimeURL string) error {
 		m.ConnConfig.Host!=r.ConnConfig.Host || m.ConnConfig.Port!=r.ConnConfig.Port {
 		return ErrUnseparatedMigrationCredentials
 	}
+	// pgx represents both alternate servers and TLS fallback as fallbacks.
+	// Allow transport fallback on the same endpoint, but never verify or
+	// migrate a database reached through another host or port.
+	for _, conn := range []*pgxpool.Config{m, r} {
+		for _, fallback := range conn.ConnConfig.Fallbacks {
+			if fallback.Host != conn.ConnConfig.Host || fallback.Port != conn.ConnConfig.Port {
+				return ErrUnseparatedMigrationCredentials
+			}
+		}
+	}
 	return nil
 }
 

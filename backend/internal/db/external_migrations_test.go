@@ -19,6 +19,12 @@ func TestExternalMigrationURLSeparation(t *testing.T) {
 	if err:=ValidateDedicatedMigrationURLs(migrator,runtime);err!=nil {
 		t.Fatal("distinct connections to same disposable database refused",err)
 	}
+	if err := ValidateDedicatedMigrationURLs(
+		strings.Replace(migrator, "sslmode=disable", "sslmode=prefer", 1),
+		runtime,
+	); err != nil {
+		t.Fatal("TLS fallback on the same endpoint refused", err)
+	}
 	for _,tc:=range []struct{name string;migrator,runtime string}{
 		{"missing_migrator","",runtime},
 		{"missing_runtime",migrator,""},
@@ -26,6 +32,8 @@ func TestExternalMigrationURLSeparation(t *testing.T) {
 		{"other_database",migrator,"postgres://rg_runtime:test@127.0.0.1:5432/other_db?sslmode=disable"},
 		{"other_port",migrator,"postgres://rg_runtime:test@127.0.0.1:5433/routegate_ci?sslmode=disable"},
 		{"other_host",migrator,"postgres://rg_runtime:test@other.internal:5432/routegate_ci?sslmode=disable"},
+		{"runtime_fallback_host",migrator,"postgres://rg_runtime:test@127.0.0.1:5432,other.internal:5432/routegate_ci?sslmode=disable"},
+		{"migrator_fallback_port","postgres://rg_migrator:test@127.0.0.1:5432,127.0.0.1:5433/routegate_ci?sslmode=disable",runtime},
 		{"malformed",migrator,"not a database URL"},
 	} {
 		t.Run(tc.name,func(t *testing.T){
