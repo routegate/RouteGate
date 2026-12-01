@@ -15,6 +15,8 @@ import (
 // config version, task, Agent lease or network change.
 func TestCredentialRemovalIndependentSignedIntentIsReadOnly(t *testing.T) {
 	f, authority, decision, private := signedRemovalFixture(t)
+	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
+	decision.TrafficVerifierKeyHash = verifier.KeyHash()
 	sign := func(d revocations.RemovalDispatchDecision, key ed25519.PrivateKey) []byte {
 		t.Helper()
 		bytes, e := d.SigningBytes()
@@ -25,7 +27,7 @@ func TestCredentialRemovalIndependentSignedIntentIsReadOnly(t *testing.T) {
 	}
 	check := func(signature []byte) error {
 		return f.svc.CheckSignedPreparedRemovalDispatchAdmission(
-			f.ctx, f.operation, f.nonce, authority, signature)
+			f.ctx, f.operation, f.nonce, authority, verifier, signature)
 	}
 	if e := f.svc.CheckPreparedRemovalDispatchAdmission(f.ctx, f.operation, f.nonce, true); e != nil {
 		t.Fatal("unsigned admission fixture invalid", e)

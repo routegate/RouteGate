@@ -59,6 +59,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
 	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
+	decision.TrafficVerifierKeyHash = verifier.KeyHash()
 	var database string
 	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
 		t.Fatal("requires disposable routegate_ci", err)

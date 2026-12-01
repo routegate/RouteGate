@@ -27,6 +27,7 @@ func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
 	}
 	f, authority, decision, private := signedRemovalFixtureWithToken(t, agents.HashToken(token))
 	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
+	decision.TrafficVerifierKeyHash = verifier.KeyHash()
 	installHeldIssuanceFixture(t, f)
 	sql, err := os.ReadFile("testdata/held_dispatch/exchange.up.sql")
 	if err != nil {

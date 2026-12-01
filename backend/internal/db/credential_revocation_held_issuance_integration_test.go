@@ -21,6 +21,7 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 	}
 	f, authority, decision, private := signedRemovalFixture(t)
 	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
+	decision.TrafficVerifierKeyHash = verifier.KeyHash()
 	installHeldIssuanceFixture(t, f)
 	data, err := decision.SigningBytes()
 	if err != nil {
@@ -70,6 +71,10 @@ func TestCredentialRemovalDispatchAdmissionHeldIssuance(t *testing.T) {
 		return s
 	}
 	before := snapshot()
+	otherVerifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
+	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, otherVerifier, signature); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {
+		t.Fatal("substituted verifier allocated held work", err)
+	}
 	forged := append([]byte(nil), signature...)
 	forged[0] ^= 1
 	if _, err := f.svc.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, authority, verifier, forged); !errors.Is(err, revocations.ErrPreflight) || snapshot() != before {

@@ -1,7 +1,6 @@
 package revocations
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -28,8 +27,7 @@ func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, non
 	actorID, actorErr := authenticatedRevocationActor(ctx)
 	if !ok || actorErr != nil || actorID != u.ID || !evidenceID.MatchString(operationID) ||
 		!validRemovalHash(nonce) || len(authority.key) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize ||
-		verification.audience != authority.audience || len(verification.key) != ed25519.PublicKeySize ||
-		bytes.Equal(verification.key, authority.key) {
+		!authority.acceptsVerifier(verification) {
 		return zero, ErrPreflight
 	}
 	pinned, err := s.InspectPreparedRemovalIntegrity(ctx, operationID)
@@ -73,7 +71,7 @@ func (s *Service) IssueHeldRemovalDispatch(ctx context.Context, operationID, non
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return zero, ErrPreflight
 	}
-	gate, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, signature)
+	gate, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, verification, signature)
 	if err != nil {
 		return zero, ErrPreflight
 	}
