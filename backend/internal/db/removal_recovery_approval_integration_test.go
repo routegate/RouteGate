@@ -16,7 +16,7 @@ import (
 	"github.com/ikaevus/routegate/backend/internal/revocations"
 )
 
-func testFreshRemovalRecoveryApproval(t *testing.T, f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey, failure []byte, getApproval func(int) []byte) {
+func testFreshRemovalRecoveryApproval(t *testing.T, f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey, failure []byte, getApproval func(int) []byte, submitObservation func([]byte, int)) {
 	t.Helper()
 	user, _ := auth.UserFromContext(f.ctx)
 	if err := f.pool.QueryRow(f.ctx, `INSERT INTO auth_sessions(user_id,token_hash,expires_at)
@@ -142,6 +142,28 @@ WHERE $1::integer=ANY(pg_blocking_pids(pid)))`, int32(blocker.Conn().PgConn().PI
 	if err := json.Unmarshal(delivered.Decision, &wire); err != nil || wire != d || !bytes.Equal(delivered.Signature, signature) {
 		t.Fatal("Agent received different recovery consent", err)
 	}
+	observation := map[string]any{
+		"attemptId": d.AttemptID, "operationId": d.OperationID,
+		"failureReportDigest": d.FailureReportDigest, "candidateRuntimeHash": d.CandidateRuntimeHash,
+		"runtimeState": "unverified", "generation": revocations.RuntimeGeneration{},
+		"observedAtUnixMicros": d.IssuedAtUnixMicros,
+	}
+	encodeObservation := func() []byte {
+		t.Helper()
+		wire, err := json.Marshal(observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire
+	}
+	original := encodeObservation()
+	observation["attemptId"] = d.JobID
+	submitObservation(encodeObservation(), http.StatusConflict)
+	observation["attemptId"] = d.AttemptID
+	submitObservation(original, http.StatusNoContent)
+	submitObservation(original, http.StatusNoContent)
+	observation["observedAtUnixMicros"] = d.IssuedAtUnixMicros + 1
+	submitObservation(encodeObservation(), http.StatusConflict)
 	replacement := d
 	replacement.AttemptID = "11223344-5566-4788-899a-bbccddeeff00"
 	replacement.PreviousAttemptID = d.AttemptID
@@ -153,10 +175,11 @@ WHERE $1::integer=ANY(pg_blocking_pids(pid)))`, int32(blocker.Conn().PgConn().PI
 AND s.active_config_version_id=r.baseline_version_id AND a.expires_at=$2 AND a.nonce=$3
 AND (SELECT count(*) FROM routegate_dispatch.removal_recovery_approvals WHERE operation_id=r.id)=1
 AND (SELECT count(*) FROM routegate_dispatch.removal_claims WHERE operation_id=r.id)=1
+AND EXISTS (SELECT 1 FROM routegate_dispatch.removal_recovery_observations WHERE attempt_id=$4::uuid AND observation=$5::jsonb)
 FROM vpn_credential_revocations r JOIN routegate_dispatch.held_removals h ON h.operation_id=r.id
 JOIN config_apply_jobs j ON j.id=h.job_id JOIN servers s ON s.id=r.server_id
 JOIN vpn_credential_removal_dispatch_authorizations a ON a.operation_id=r.id
-WHERE r.id=$1::uuid`, f.operation, time.UnixMicro(dispatch.ExpiresAtUnixMicros), f.nonce).Scan(&unchanged); err != nil || !unchanged {
+WHERE r.id=$1::uuid`, f.operation, time.UnixMicro(dispatch.ExpiresAtUnixMicros), f.nonce, d.AttemptID, original).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatal("new consent changed the original operation, nonce, expiry or reservation", err)
 	}
 	if _, err := f.pool.Exec(ctx, "UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1::uuid", user.SessionID); err != nil {
@@ -164,4 +187,5 @@ WHERE r.id=$1::uuid`, f.operation, time.UnixMicro(dispatch.ExpiresAtUnixMicros),
 	}
 	reject(ctx, d, signature)
 	getApproval(http.StatusConflict)
+	submitObservation(original, http.StatusConflict)
 }

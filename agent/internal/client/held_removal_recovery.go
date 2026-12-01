@@ -39,3 +39,16 @@ func (c *Client) ObserveHeldRemovalRecovery(ctx context.Context, token, jobID st
 	}
 	return lease, nil
 }
+
+// ReportHeldRemovalRecovery submits observation evidence while the caller
+// retains the local observation lease.
+func (c *Client) ReportHeldRemovalRecovery(ctx context.Context, token, jobID string, observation tasks.RemovalRecoveryObservation) error {
+	if token == "" || jobID == "" {
+		return errors.New("credential removal recovery identity missing")
+	}
+	path := heldRemovalPath + url.PathEscape(jobID) + "/recovery-observation"
+	if c.doJSONExpect(ctx, http.MethodPost, path, token, observation, nil, http.StatusNoContent) != nil {
+		return errors.New("credential removal recovery observation was not acknowledged")
+	}
+	return nil
+}

@@ -18,3 +18,13 @@ REVOKE ALL ON TABLE routegate_dispatch.removal_recovery_approvals FROM PUBLIC;
 CREATE TRIGGER rg180_recovery_approval_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
 ON routegate_dispatch.removal_recovery_approvals FOR EACH STATEMENT
 EXECUTE FUNCTION routegate_dispatch.reject_receipt_mutation();
+
+CREATE TABLE routegate_dispatch.removal_recovery_observations (
+    attempt_id uuid PRIMARY KEY REFERENCES routegate_dispatch.removal_recovery_approvals(attempt_id),
+    observation jsonb NOT NULL CHECK (jsonb_typeof(observation) = 'object'),
+    received_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON TABLE routegate_dispatch.removal_recovery_observations FROM PUBLIC;
+CREATE TRIGGER rg180_recovery_observation_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
+ON routegate_dispatch.removal_recovery_observations FOR EACH STATEMENT
+EXECUTE FUNCTION routegate_dispatch.reject_receipt_mutation();

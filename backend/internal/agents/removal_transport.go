@@ -20,6 +20,7 @@ type RemovalTransport interface {
 	ClaimHeldRemoval(context.Context, string) (*AgentDeliveryTask, error)
 	AcceptHeldRemovalResult(context.Context, string, string, []byte) error
 	ReadHeldRemovalRecoveryApproval(context.Context, string, string) (*AgentRemovalRecoveryApproval, error)
+	AcceptHeldRemovalRecoveryObservation(context.Context, string, string, []byte) error
 }
 
 // MountHeldRemoval explicitly enables the exchange on an isolated Manager.
@@ -29,6 +30,7 @@ func (h *Handler) MountHeldRemoval(mux *http.ServeMux, transport RemovalTranspor
 	mux.HandleFunc("POST /api/v1/agent/credential-removals/claim", h.NextHeldRemoval)
 	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/result", h.CompleteHeldRemoval)
 	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-approval", h.ReadHeldRemovalRecoveryApproval)
+	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-observation", h.CompleteHeldRemovalRecoveryObservation)
 }
 
 func (h *Handler) NextHeldRemoval(w http.ResponseWriter, r *http.Request) {
@@ -95,6 +97,27 @@ func (h *Handler) ReadHeldRemovalRecoveryApproval(w http.ResponseWriter, r *http
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, approval)
+}
+
+func (h *Handler) CompleteHeldRemovalRecoveryObservation(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	token, ok := agentBearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		writeAgentUnauthorized(w)
+		return
+	}
+	if h.removal == nil {
+		httpx.WriteJSON(w, http.StatusNotImplemented, httpx.Error("unsupported", "Credential removal recovery is unavailable."))
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
+	if err != nil {
+		httpx.WriteJSON(w, http.StatusBadRequest, httpx.Error("invalid_request", "A bounded recovery observation is required."))
+		return
+	}
+	if !writeRemovalExchangeError(w, h.removal.AcceptHeldRemovalRecoveryObservation(r.Context(), HashToken(token), r.PathValue("job_id"), data)) {
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func writeRemovalExchangeError(w http.ResponseWriter, err error) bool {

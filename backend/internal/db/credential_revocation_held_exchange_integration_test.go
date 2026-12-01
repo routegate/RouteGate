@@ -179,6 +179,8 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 		serve(approvalPath, token, nil, http.StatusNoContent)
 		testFreshRemovalRecoveryApproval(t, f, coordinator, decision, private, body, func(status int) []byte {
 			return serve(approvalPath, token, nil, status)
+		}, func(observation []byte, status int) {
+			serve(removalPath+decision.ApplyJobID+"/recovery-observation", token, observation, status)
 		})
 	}
 	down, err := os.ReadFile("testdata/held_dispatch/exchange.down.sql")
