@@ -1,18 +1,22 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
+	"net/http"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ikaevus/routegate/backend/internal/agents"
 	"github.com/ikaevus/routegate/backend/internal/auth"
 	"github.com/ikaevus/routegate/backend/internal/revocations"
 )
 
-func testFreshRemovalRecoveryApproval(t *testing.T, f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey, failure []byte) {
+func testFreshRemovalRecoveryApproval(t *testing.T, f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey, failure []byte, getApproval func(int) []byte) {
 	t.Helper()
 	user, _ := auth.UserFromContext(f.ctx)
 	if err := f.pool.QueryRow(f.ctx, `INSERT INTO auth_sessions(user_id,token_hash,expires_at)
@@ -130,6 +134,14 @@ WHERE $1::integer=ANY(pg_blocking_pids(pid)))`, int32(blocker.Conn().PgConn().PI
 		first.approval.AttemptID != d.AttemptID || !first.approval.ExpiresAt.Equal(time.UnixMicro(d.ExpiresAtUnixMicros)) {
 		t.Fatal("concurrent approval changed the deadline or appended duplicate authority", first, second)
 	}
+	var delivered agents.AgentRemovalRecoveryApproval
+	if err := json.Unmarshal(getApproval(http.StatusOK), &delivered); err != nil {
+		t.Fatal(err)
+	}
+	var wire revocations.RemovalRecoveryDecision
+	if err := json.Unmarshal(delivered.Decision, &wire); err != nil || wire != d || !bytes.Equal(delivered.Signature, signature) {
+		t.Fatal("Agent received different recovery consent", err)
+	}
 	replacement := d
 	replacement.AttemptID = "11223344-5566-4788-899a-bbccddeeff00"
 	replacement.PreviousAttemptID = d.AttemptID
@@ -151,4 +163,5 @@ WHERE r.id=$1::uuid`, f.operation, time.UnixMicro(dispatch.ExpiresAtUnixMicros),
 		t.Fatal(err)
 	}
 	reject(ctx, d, signature)
+	getApproval(http.StatusConflict)
 }

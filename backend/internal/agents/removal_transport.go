@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ var ErrRemovalExchangeRejected = errors.New("credential removal exchange rejecte
 type RemovalTransport interface {
 	ClaimHeldRemoval(context.Context, string) (*AgentDeliveryTask, error)
 	AcceptHeldRemovalResult(context.Context, string, string, []byte) error
+	ReadHeldRemovalRecoveryApproval(context.Context, string, string) (*AgentRemovalRecoveryApproval, error)
 }
 
 // MountHeldRemoval explicitly enables the exchange on an isolated Manager.
@@ -26,6 +28,7 @@ func (h *Handler) MountHeldRemoval(mux *http.ServeMux, transport RemovalTranspor
 	h.removal = transport
 	mux.HandleFunc("POST /api/v1/agent/credential-removals/claim", h.NextHeldRemoval)
 	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/result", h.CompleteHeldRemoval)
+	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-approval", h.ReadHeldRemovalRecoveryApproval)
 }
 
 func (h *Handler) NextHeldRemoval(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +67,34 @@ func (h *Handler) CompleteHeldRemoval(w http.ResponseWriter, r *http.Request) {
 	if !writeRemovalExchangeError(w, h.removal.AcceptHeldRemovalResult(r.Context(), HashToken(token), r.PathValue("job_id"), data)) {
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// AgentRemovalRecoveryApproval permits a signed observation of a held failure.
+type AgentRemovalRecoveryApproval struct {
+	Decision  json.RawMessage `json:"decision"`
+	Signature []byte          `json:"signature"`
+}
+
+func (h *Handler) ReadHeldRemovalRecoveryApproval(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	token, ok := agentBearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		writeAgentUnauthorized(w)
+		return
+	}
+	if h.removal == nil {
+		httpx.WriteJSON(w, http.StatusNotImplemented, httpx.Error("unsupported", "Credential removal recovery is unavailable."))
+		return
+	}
+	approval, err := h.removal.ReadHeldRemovalRecoveryApproval(r.Context(), HashToken(token), r.PathValue("job_id"))
+	if writeRemovalExchangeError(w, err) {
+		return
+	}
+	if approval == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, approval)
 }
 
 func writeRemovalExchangeError(w http.ResponseWriter, err error) bool {
