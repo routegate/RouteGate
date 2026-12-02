@@ -85,7 +85,26 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				if err := runRemovalFailureCycleInChild(ctx, cfg); err != nil {
 					return zero, err
 				}
-				if err := newRemovalFixtureRunner(cfg).Run(ctx, true); err != nil {
+				before, err := os.ReadFile(path)
+				if err != nil {
+					return zero, errors.New("first Agent did not persist the recovery receipt")
+				}
+				withoutObservation := cfg
+				withoutObservation.RemovalRecoveryAudience = ""
+				withoutObservation.RemovalRecoveryPublicKey = ""
+				withoutObservation.RemovalRecoveryAgentGeneration = 0
+				if err := newRemovalFixtureRunner(withoutObservation).Run(ctx, true); err != nil {
+					return zero, isolatedRunnerFailure(err)
+				}
+				runner := newRemovalFixtureRunner(cfg)
+				if err := runner.Run(ctx, true); err == nil || err.Error() != "credential removal recovery approval unavailable" {
+					return zero, errors.New("Runner did not stop at the absent Manager approval route")
+				}
+				after, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					return zero, errors.New("recovery receipt changed without Manager approval")
+				}
+				if err := runner.Run(ctx, true); err != nil {
 					return zero, isolatedRunnerFailure(err)
 				}
 				var receipt struct {

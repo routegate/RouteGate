@@ -133,7 +133,11 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 			if expectRecovery {
 				switch r.URL.Path {
 				case "/api/v1/agent/credential-removals/" + decision.ApplyJobID + "/recovery-approval":
-					approvals.Add(1)
+					if approvals.Add(1) == 1 {
+						// Model the Manager before the observation route was introduced.
+						http.NotFound(w, r)
+						return
+					}
 					if err := approveRealityRecovery(f, coordinator, decision, private); err != nil {
 						t.Errorf("failed to issue isolated recovery approval: %v", err)
 						w.WriteHeader(http.StatusInternalServerError)
@@ -208,8 +212,8 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	t.Logf("%s", out)
 	if expectRecovery {
-		if heartbeats.Load() != 2 || polls.Load() != 2 || claims.Load() != 1 || results.Load() != 1 ||
-			approvals.Load() != 1 || observations.Load() != 1 || faultInjected.Load() {
+		if heartbeats.Load() != 4 || polls.Load() != 4 || claims.Load() != 2 || results.Load() != 1 ||
+			approvals.Load() != 2 || observations.Load() != 1 || faultInjected.Load() {
 			t.Fatal("unexpected requests during recovery observation", heartbeats.Load(), polls.Load(),
 				claims.Load(), results.Load(), approvals.Load(), observations.Load())
 		}
