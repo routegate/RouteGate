@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ikaevus/routegate/agent/internal/config"
@@ -69,7 +70,7 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 			if expectRecovery {
 				installRemovalRestartFault(t, unit)
 			}
-			runner := heartbeat.NewRunner(config.Config{
+			cfg := config.Config{
 				ManagerURL: input.ManagerURL, AgentToken: input.Token,
 				AgentID: task.AgentID, ServerID: task.ServerID,
 				ActiveConfigPath: active, ConfigStagingDir: filepath.Dir(active),
@@ -78,14 +79,13 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				ExperimentalCredentialRemoval: true,
 				RemovalRecoveryAudience: input.RecoveryAudience, RemovalRecoveryPublicKey: input.RecoveryPublicKey,
 				RemovalRecoveryAgentGeneration: input.RecoveryGeneration,
-			}, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
-			firstErr := runner.Run(ctx, true)
+			}
 			path := filepath.Join(tasks.DefaultRuntimeMutationDir, task.CredentialRemoval.OperationID+".json")
 			if expectRecovery {
-				if firstErr == nil || firstErr.Error() != "credential removal requires reconciliation" {
-					return zero, errors.New("Runner did not report the injected restart failure")
+				if err := runRemovalFailureCycleInChild(ctx, cfg); err != nil {
+					return zero, err
 				}
-				if err := runner.Run(ctx, true); err != nil {
+				if err := newRemovalFixtureRunner(cfg).Run(ctx, true); err != nil {
 					return zero, isolatedRunnerFailure(err)
 				}
 				var receipt struct {
@@ -99,6 +99,8 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				}
 				return receipt.Report, nil
 			}
+			runner := newRemovalFixtureRunner(cfg)
+			firstErr := runner.Run(ctx, true)
 			if input.ResultAckFault == "none" {
 				if firstErr != nil {
 					return zero, isolatedRunnerFailure(firstErr)
@@ -134,6 +136,49 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 			}
 			return receipt.Report, nil
 		})
+}
+
+func newRemovalFixtureRunner(cfg config.Config) *heartbeat.Runner {
+	return heartbeat.NewRunner(cfg, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// Wait for the first Agent process to exit before constructing its replacement.
+func runRemovalFailureCycleInChild(ctx context.Context, cfg config.Config) error {
+	binary, err := os.Executable()
+	if err != nil {
+		return errors.New("cannot locate isolated Agent test binary")
+	}
+	wire, err := json.Marshal(cfg)
+	if err != nil {
+		return errors.New("cannot encode isolated Agent configuration")
+	}
+	child := exec.CommandContext(ctx, binary, "-test.run=^TestCredentialRemovalFailureCycleChild$")
+	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_FAILURE_CHILD=1")
+	child.Stdin = bytes.NewReader(wire)
+	if err := child.Run(); err != nil {
+		return errors.New("isolated first Agent process did not record the restart failure")
+	}
+	return nil
+}
+
+func TestCredentialRemovalFailureCycleChild(t *testing.T) {
+	if os.Getenv("ROUTEGATE_TEST_REMOVAL_FAILURE_CHILD") != "1" ||
+		os.Getenv("ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD") != "1" {
+		t.Skip("requires the isolated Agent parent")
+	}
+	if os.Geteuid() != 0 || os.Getenv("ROUTEGATE_TEST_REMOVAL_SYSTEMD") != "1" {
+		t.Fatal("requires disposable root systemd runner")
+	}
+	var cfg config.Config
+	if err := json.NewDecoder(os.Stdin).Decode(&cfg); err != nil ||
+		!strings.HasPrefix(cfg.SingBoxServiceName, "routegate-manager-removal-test-") ||
+		cfg.SingBoxServiceName != os.Getenv("ROUTEGATE_FIXTURE_UNIT") {
+		t.Fatal("invalid isolated Agent configuration")
+	}
+	if err := newRemovalFixtureRunner(cfg).Run(context.Background(), true); err == nil ||
+		err.Error() != "credential removal requires reconciliation" {
+		t.Fatal("Runner did not report the injected restart failure")
+	}
 }
 
 // Fault only the exact restart of this disposable unit. All other commands,

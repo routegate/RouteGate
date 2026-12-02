@@ -110,6 +110,7 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 	defer target.Close()
 
 	var revokedProbeHits atomic.Int32
+	stopStreams := make(chan struct{})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/revoked-probe" {
 			revokedProbeHits.Add(1)
@@ -117,12 +118,16 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 		if r.URL.Path == "/stream" {
 			_, _ = io.WriteString(w, "open")
 			w.(http.Flusher).Flush()
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-stopStreams:
+			}
 			return
 		}
 		_, _ = io.WriteString(w, "isolated-removal-origin")
 	}))
 	defer origin.Close()
+	defer close(stopStreams)
 	dir := t.TempDir()
 	active := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(active, fixture.BaselineRuntime, 0600); err != nil {
