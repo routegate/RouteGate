@@ -49,10 +49,22 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      - name: Install PostgreSQL 16 client for PostgreSQL 16 service
+      - name: Use PostgreSQL 16 client for PostgreSQL 16 service
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
+          client_dir="$RUNNER_TEMP/postgresql-client-16"
+          mkdir -p "$client_dir"
+          cat > "$client_dir/pg-tool" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          tool="${0##*/}"
+          exec docker run --rm --network host --user "$(id -u):$(id -g)" \\
+            --volume /tmp:/tmp postgres:16 "$tool" "$@"
+          EOF
+          chmod 0755 "$client_dir/pg-tool"
+          ln -s pg-tool "$client_dir/pg_dump"
+          ln -s pg-tool "$client_dir/pg_restore"
+          echo "$client_dir" >> "$GITHUB_PATH"
+          "$client_dir/pg_dump" --version
 
       - name: Verify real Manager PostgreSQL removal candidate against independent Agent executor
         run: |
