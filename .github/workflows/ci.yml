@@ -57,8 +57,7 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           tool="${0##*/}"
-          exec docker run --rm --network host --user "$(id -u):$(id -g)" \\
-            --volume /tmp:/tmp postgres:16 "$tool" "$@"
+          exec docker run --rm --network host --user "$(id -u):$(id -g)" --volume /tmp:/tmp postgres:16 "$tool" "$@"
           EOF
           chmod 0755 "$client_dir/pg-tool"
           ln -s pg-tool "$client_dir/pg_dump"
