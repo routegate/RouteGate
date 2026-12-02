@@ -272,6 +272,13 @@ check 'read-only preflight' grep -q default_transaction_read_only=on "$S/psql.lo
 
 setup; STUB_MIGRATE_FAIL=1 run_update "$work/bundle.tar.gz"
 check 'failed Manager start restores existing schema159 and previous files' restored
+setup; STUB_PUBLIC_CODE=502 STUB_RESTORE_FAIL=1 run_update "$work/bundle.tar.gz"
+check 'failed snapshot restore leaves Manager stopped after the candidate start' bash -c '
+  [[ $1 -eq 1 && ! -e "$2/running" && -s "$2/restore.log" ]] &&
+    grep -q "ROLLBACK INCOMPLETE" <<<"$3" &&
+    [[ $(grep -c "^start routegate-manager$" "$2/systemctl.log") -eq 1 ]]
+' _ "$rc" "$S" "$out"
+
 setup; STUB_PUBLIC_CODE=502 run_update "$work/bundle.tar.gz"
 check 'public health failure restores previous Manager and interface' restored
 setup; STUB_PUBLIC_MISMATCH=1 run_update "$work/bundle.tar.gz"

@@ -363,6 +363,14 @@ setup_host "${H155[@]}"
 STUB_MIGRATE_FAIL=1 STUB_DOWN_FAIL=1 run_update "$work/bundle.tar.gz"
 check "runner: failed rollback is reported as incomplete" bash -c '[[ $1 -eq 1 ]] && grep -q "ROLLBACK INCOMPLETE" <<<"$2" && ! grep -q "ROLLBACK COMPLETE" <<<"$2"' _ "$rc" "$out"
 
+setup_host "${H155[@]}"
+STUB_PUBLIC_CODE=502 STUB_RESTORE_FAIL=1 run_update "$work/bundle.tar.gz"
+check 'failed snapshot restore leaves Manager stopped after the candidate start' bash -c '
+  [[ $1 -eq 1 && ! -e "$2/running" && -s "$2/restore.log" ]] &&
+    grep -q "ROLLBACK INCOMPLETE" <<<"$3" &&
+    [[ $(grep -c "^start routegate-manager$" "$2/systemctl.log") -eq 1 ]]
+' _ "$rc" "$S" "$out"
+
 # --- runner: Agent/VPN change is detected, not rolled back ---------------
 setup_host "${H155[@]}"
 STUB_AGENT_CHANGE=1 run_update "$work/bundle.tar.gz"
