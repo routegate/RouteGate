@@ -14,6 +14,15 @@ import (
 // nonblocking lock as the executor. It never reads credentials or starts a
 // service. A saved report can be delivered after task authority has expired.
 func (e CredentialRemovalExecutor) PendingHeldRemovalFailure(ctx context.Context) (*CredentialRemovalReport, error) {
+	return e.heldRemovalFailure(ctx, false)
+}
+
+// AcknowledgedHeldRemovalFailure returns the retained failure for observation.
+func (e CredentialRemovalExecutor) AcknowledgedHeldRemovalFailure(ctx context.Context) (*CredentialRemovalReport, error) {
+	return e.heldRemovalFailure(ctx, true)
+}
+
+func (e CredentialRemovalExecutor) heldRemovalFailure(ctx context.Context, acknowledged bool) (*CredentialRemovalReport, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -54,13 +63,13 @@ func (e CredentialRemovalExecutor) PendingHeldRemovalFailure(ctx context.Context
 		if err != nil {
 			return nil, err
 		}
-		if !receipt.Held || receipt.Acknowledged || receipt.Fingerprint != string(fence) || receipt.Report.State == "succeeded" {
+		if !receipt.Held || receipt.Acknowledged != acknowledged || receipt.Fingerprint != string(fence) || receipt.Report.State == "succeeded" {
 			continue
 		}
 		if receipt.Report.ServerID != e.serverID || receipt.Report.AgentID != e.agentID {
 			return nil, ErrCredentialRemoval
 		}
-		if receipt.Report.State == "applying" && validRemovalGeneration(receipt.Report.Before) {
+		if !acknowledged && receipt.Report.State == "applying" && validRemovalGeneration(receipt.Report.Before) {
 			// Acquiring runtime.lock proves the previous admitted worker has
 			// exited. Persist the uncertain outcome before attempting delivery.
 			receipt.Report.State = "recovery_required"

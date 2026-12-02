@@ -45,6 +45,9 @@ type Config struct {
 	// Disposable-test-only gate; never enabled by the installer or production defaults.
 	ExperimentalRuntimeMutationFencing bool
 	ExperimentalCredentialRemoval      bool
+	RemovalRecoveryAudience            string
+	RemovalRecoveryPublicKey           string
+	RemovalRecoveryAgentGeneration     int64
 	ManagerURL                         string
 	RegistrationToken                  string
 	AgentID                            string
@@ -103,6 +106,16 @@ func Load(path string) (Config, error) {
 		key = strings.TrimSpace(key)
 		value = trimYAMLScalar(value)
 		switch key {
+		case "removal_recovery_audience":
+			cfg.RemovalRecoveryAudience = value
+		case "removal_recovery_public_key":
+			cfg.RemovalRecoveryPublicKey = value
+		case "removal_recovery_agent_generation":
+			generation, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || generation < 1 {
+				return Config{}, errors.New("invalid removal_recovery_agent_generation")
+			}
+			cfg.RemovalRecoveryAgentGeneration = generation
 		case "experimental_credential_removal":
 			parsed, err := strconv.ParseBool(value)
 			if err != nil {
@@ -430,6 +443,10 @@ func (c Config) Save(path string) error {
 	}
 	if c.ExperimentalRuntimeMutationFencing {
 		fmt.Fprintln(&output, "experimental_runtime_mutation_fencing: true")
+	}
+	if c.RemovalRecoveryAudience != "" || c.RemovalRecoveryPublicKey != "" || c.RemovalRecoveryAgentGeneration != 0 {
+		fmt.Fprintf(&output, "removal_recovery_audience: %q\nremoval_recovery_public_key: %q\nremoval_recovery_agent_generation: %d\n",
+			c.RemovalRecoveryAudience, c.RemovalRecoveryPublicKey, c.RemovalRecoveryAgentGeneration)
 	}
 	fmt.Fprintf(&output, "manager_url: %q\n", c.ManagerURL)
 	if c.RegistrationToken != "" {

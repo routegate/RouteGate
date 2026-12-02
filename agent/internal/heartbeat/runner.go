@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -263,6 +264,9 @@ func (r *Runner) processNextTask(ctx context.Context) error {
 				dir = tasks.DefaultRuntimeMutationDir
 			}
 			executor := tasks.NewCredentialRemovalExecutor(r.cfg.ActiveConfigPath, dir, r.cfg.ServerID, r.cfg.AgentID, r.vpnCoreAdapter, r.cfg.ServiceControlEnabled)
+			if handled, err := r.observeHeldRemovalRecovery(ctx, executor); handled || err != nil {
+				return err
+			}
 			_, err := r.client.ProcessHeldRemoval(ctx, r.cfg.AgentToken, executor)
 			return err
 		}
@@ -315,4 +319,29 @@ func (r *Runner) adapterStorage(adapter tasks.VPNCoreAdapter) (string, string) {
 		return r.cfg.MTProtoActiveConfigPath, r.cfg.MTProtoBackupDir
 	}
 	return r.cfg.ActiveConfigPath, r.cfg.ConfigBackupDir
+}
+
+func (r *Runner) observeHeldRemovalRecovery(ctx context.Context, executor tasks.CredentialRemovalExecutor) (bool, error) {
+	audience, encodedKey, generation := r.cfg.RemovalRecoveryAudience, r.cfg.RemovalRecoveryPublicKey, r.cfg.RemovalRecoveryAgentGeneration
+	if audience == "" && encodedKey == "" && generation == 0 {
+		return false, nil
+	}
+	key, err := hex.DecodeString(encodedKey)
+	if err != nil {
+		return false, errors.New("invalid credential removal recovery configuration")
+	}
+	observer, err := tasks.NewRemovalRecoveryObserver(executor, audience, key, generation)
+	if err != nil {
+		return false, errors.New("invalid credential removal recovery configuration")
+	}
+	failure, err := executor.AcknowledgedHeldRemovalFailure(ctx)
+	if err != nil || failure == nil {
+		return false, err
+	}
+	lease, err := r.client.ObserveHeldRemovalRecovery(ctx, r.cfg.AgentToken, failure.JobID, observer)
+	if err != nil || lease == nil {
+		return true, err
+	}
+	defer lease.Close()
+	return true, r.client.ReportHeldRemovalRecovery(ctx, r.cfg.AgentToken, failure.JobID, lease.Observation)
 }

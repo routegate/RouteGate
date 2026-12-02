@@ -62,6 +62,9 @@ func TestCredentialRemovalOutboxRecoversInterruptedMutationWithoutExecution(t *t
 	if err := restarted.AcknowledgeHeldRemovalFailure(context.Background(), *report); err != nil {
 		t.Fatal(err)
 	}
+	if acknowledged, err := restarted.AcknowledgedHeldRemovalFailure(context.Background()); err != nil || acknowledged == nil || *acknowledged != *report {
+		t.Fatal("acknowledged failure not available to recovery", acknowledged, err)
+	}
 	if pending, err := restarted.PendingHeldRemovalFailure(context.Background()); err != nil || pending != nil {
 		t.Fatal("acknowledged report remained pending", pending, err)
 	}
