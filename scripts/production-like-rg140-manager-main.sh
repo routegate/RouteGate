@@ -185,6 +185,8 @@ on_error() {
     log "restoring the previous Manager from ${BACKUP_DIR}"
     if ! systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1; then
       db_restore_rc=1
+    elif ! rg_update_check_manager_restore_mode "$BACKUP_DIR"; then
+      db_restore_rc=1
     elif ((DB_MAY_BE_MUTATED == 1)); then
       rollback_database || db_restore_rc=$?
     fi

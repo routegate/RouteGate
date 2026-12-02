@@ -511,6 +511,22 @@ rg_update_read_environment_value() {
   printf '%s\n' "$value"
 }
 
+# An ordinary rollback must not cross a database credential cutover.
+rg_update_check_manager_restore_mode() {
+  local backup_dir=$1 current_env current_mode backup_mode
+  current_env=$(rg_update_path /etc/routegate/manager.env) || return 1
+  current_mode=$(rg_update_read_environment_value "$current_env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
+  backup_mode=$(rg_update_read_environment_value "$backup_dir/manager.env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
+  case "$current_mode" in
+    startup|external) ;;
+    *) rg_update_die "unknown installed Manager database migration mode"; return 1 ;;
+  esac
+  if [[ "$current_mode" != "$backup_mode" ]]; then
+    rg_update_die "Manager database migration mode differs from backup; restore withheld"
+    return 1
+  fi
+}
+
 rg_update_verify_restored_runtime() (
   local file=$1 mode url binary directory
   mode=$(rg_update_read_environment_value "$file" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
@@ -746,7 +762,7 @@ rg_update_restore_database() {
 rg_update_restore_backup() {
   local backup_dir=$1
   local db_url=$2
-  local restore_database=${3:-0}
+  local restore_database=${3:-0} prior_db_restore_rc=${4:-0}
   local manager_bin agent_bin migrations_dir frontend_dir manager_unit agent_unit manager_env
   local migrations_parent frontend_parent
   local restore_rc=0 rollback_rc=0
@@ -789,7 +805,8 @@ rg_update_restore_backup() {
     rg_update_die "migrator backup is incomplete or unsafe"
     return 1
   }
-  RG_UPDATE_DB_RESTORE_RC=0
+  rg_update_check_manager_restore_mode "$backup_dir" || return 1
+  RG_UPDATE_DB_RESTORE_RC=$prior_db_restore_rc
   if [[ "$restore_database" == "1" ]]; then
     if [[ -z "$db_url" || ! -s "$backup_dir/routegate.pgdump" ]]; then
       RG_UPDATE_DB_RESTORE_RC=1

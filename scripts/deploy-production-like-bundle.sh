@@ -903,6 +903,13 @@ rollback() {
   if [[ "$MUTATED" == "1" && -n "$BACKUP_DIR" ]]; then
     log "Failure at stage=${STAGE}; restoring production-like baseline."
 
+    if ! systemctl stop "$RG_UPDATE_AGENT_SERVICE" "$RG_UPDATE_MANAGER_SERVICE" ||
+       ! rg_update_check_manager_restore_mode "$BACKUP_DIR"; then
+      log "ROLLBACK INCOMPLETE: restore withheld; backup retained at ${BACKUP_DIR}"
+      cleanup
+      exit "$rc"
+    fi
+
     if [[ "$DB_MAY_BE_MUTATED" == "1" ]]; then
       rollback_database_to_backup "$BACKUP_DIR" "$DB_URL" || db_rollback_rc=$?
     else
@@ -910,7 +917,7 @@ rollback() {
     fi
 
     restore_maintenance_dispatch "$BACKUP_DIR" || rollback_rc=$?
-    rg_update_restore_backup "$BACKUP_DIR" "$DB_URL" 0 || rollback_rc=$?
+    rg_update_restore_backup "$BACKUP_DIR" "$DB_URL" 0 "$db_rollback_rc" || rollback_rc=$?
     set +e
     if [[ "$NGINX_MUTATED" == "1" && -n "$NGINX_BACKUP" && -f "$NGINX_BACKUP" ]]; then
       cp -a -- "$NGINX_BACKUP" "$NGINX_SITE" || rollback_rc=1
