@@ -340,6 +340,13 @@ test_restore_reports_database_failure_after_restoring_files() {
   rg_update_create_backup "$backup" "postgres://example/test"
   mutate_fake_host "$fake_root"
 
+  local start_log="$TMP_DIR/hybrid-failed-restore-starts"
+  systemctl() {
+    if [[ "${1:-}" == start ]]; then
+      printf '%s\n' "$*" >>"$start_log"
+    fi
+    command systemctl "$@"
+  }
   export RG_TEST_PG_RESTORE_FAIL=1
   if rg_update_restore_backup "$backup" "postgres://example/test" 1 >/dev/null 2>&1; then
     fail "shared rollback with failed database restore unexpectedly returned success"
@@ -347,6 +354,8 @@ test_restore_reports_database_failure_after_restoring_files() {
   unset RG_TEST_PG_RESTORE_FAIL
 
   assert_eq "$RG_UPDATE_DB_RESTORE_RC" "75" "database restore failure result"
+  [[ ! -s "$start_log" ]] || fail "control-plane service started after failed database restore"
+  unset -f systemctl
   assert_file_content "$fake_root/usr/local/bin/routegate-manager" "manager-old"
   assert_file_content "$fake_root/usr/local/bin/routegate-agent" "agent-old"
 

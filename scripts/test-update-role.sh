@@ -352,12 +352,21 @@ test_management_round_trip() {
   assert_eq "$RG_UPDATE_DB_RESTORE_RC" 0 "Management database restore result"
   [[ ! -e "$root/usr/local/bin/routegate-migrate" ]] || fail "legacy rollback retained newer migrator"
   # A successful file rollback must not hide a failed database restoration.
+  local start_log="$TMP_DIR/management-failed-restore-starts"
+  systemctl() {
+    if [[ "${1:-}" == start ]]; then
+      printf '%s\n' "$*" >>"$start_log"
+    fi
+    command systemctl "$@"
+  }
   export RG_TEST_PG_RESTORE_FAIL=1
   if rg_update_restore_role_backup management "$backup" "$db_url" 1 >/dev/null 2>&1; then
     fail "Management rollback reported success after pg_restore failure"
   fi
   unset RG_TEST_PG_RESTORE_FAIL
   assert_eq "$RG_UPDATE_DB_RESTORE_RC" 75 "Management pg_restore failure preserved"
+  [[ ! -s "$start_log" ]] || fail "control-plane service started after failed database restore"
+  unset -f systemctl
   assert_file_content "$root/usr/local/bin/routegate-manager" manager-old
   mv "$backup/routegate.pgdump" "$backup/saved.pgdump"
   if rg_update_restore_role_backup management "$backup" "$db_url" 1 >/dev/null 2>&1; then

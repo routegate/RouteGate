@@ -829,6 +829,10 @@ rg_update_restore_backup() {
   install -m 0644 "$backup_dir/routegate-manager.service" "$manager_unit" || rollback_rc=1
   install -m 0644 "$backup_dir/routegate-agent.service" "$agent_unit" || rollback_rc=1
   install -m 0600 "$backup_dir/manager.env" "$manager_env" || return 1
+  if ((RG_UPDATE_DB_RESTORE_RC != 0)); then
+    rg_update_die "database rollback is incomplete; Manager remains stopped"
+    return 1
+  fi
   rg_update_verify_restored_runtime "$manager_env" || {
     rg_update_die "restored runtime verification failed; Manager remains stopped"
     return 1
