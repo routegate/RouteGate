@@ -189,9 +189,15 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 		streams = append(streams, response.Body)
 	}
 
+	var observer removalGenerationObserver
 	var before RuntimeGeneration
 	if expectRecovery {
-		before, err = adapter.ObserveGeneration(ctx, active)
+		var ok bool
+		observer, ok = adapter.(removalGenerationObserver)
+		if !ok {
+			t.Fatal("disposable runtime adapter cannot observe process generation")
+		}
+		before, err = observer.ObserveGeneration(ctx, active)
 		if err != nil {
 			t.Fatal("cannot observe disposable runtime before injected restart failure", err)
 		}
@@ -202,7 +208,7 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 			report.OperationID != task.CredentialRemoval.OperationID {
 			t.Fatal("isolated Agent did not record the expected restart failure", err, report.State, report.Code)
 		}
-		after, err := adapter.ObserveGeneration(ctx, active)
+		after, err := observer.ObserveGeneration(ctx, active)
 		if err != nil || after != before {
 			t.Fatal("the disposable runtime changed generation during observation", err)
 		}
