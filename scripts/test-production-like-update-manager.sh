@@ -153,6 +153,9 @@ if [[ "$url" == */api/admin/health ]]; then
   [[ -f "$S/running" ]] || exit 7
   exit 0
 fi
+if [[ ${STUB_MODE_CUTOVER:-0} == 1 ]]; then
+  printf '%s\n' ROUTEGATE_DATABASE_MIGRATION_MODE=external >> "$RG_UPDATE_ROOT/etc/routegate/manager.env"
+fi
 printf '%s' "${STUB_PUBLIC_CODE:-200}"
 EOF
 cat >"$stubs/chown" <<'EOF'
@@ -370,6 +373,16 @@ check 'failed snapshot restore leaves Manager stopped after the candidate start'
     grep -q "ROLLBACK INCOMPLETE" <<<"$3" &&
     [[ $(grep -c "^start routegate-manager$" "$2/systemctl.log") -eq 1 ]]
 ' _ "$rc" "$S" "$out"
+
+setup_host "${H155[@]}"
+STUB_PUBLIC_CODE=502 STUB_MODE_CUTOVER=1 run_update "$work/bundle.tar.gz"
+check 'rollback refuses a migration mode change before touching the database' bash -c '
+  [[ $1 -eq 1 && ! -e "$2/running" && ! -s "$2/down.log" && ! -s "$2/restore.log" ]] &&
+    grep -q "migration mode differs from backup" <<<"$3" &&
+    grep -q "ROLLBACK INCOMPLETE" <<<"$3" &&
+    [[ $(grep -c "^start routegate-manager$" "$2/systemctl.log") -eq 1 ]] &&
+    grep -qx "ROUTEGATE_DATABASE_MIGRATION_MODE=external" "$4/etc/routegate/manager.env"
+' _ "$rc" "$S" "$out" "$root"
 
 # --- runner: Agent/VPN change is detected, not rolled back ---------------
 setup_host "${H155[@]}"
