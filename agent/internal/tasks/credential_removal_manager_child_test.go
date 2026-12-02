@@ -26,9 +26,12 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 		t.Fatal("requires disposable root systemd runner")
 	}
 	var input struct {
-		ManagerURL, Token string
-		ResultAckFault    string
-		Fixture           tasks.ManagerPreparedRealityFixture
+		ManagerURL, Token  string
+		ResultAckFault     string
+		RecoveryAudience   string
+		RecoveryPublicKey  string
+		RecoveryGeneration int64
+		Fixture            tasks.ManagerPreparedRealityFixture
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
 		t.Fatal("invalid private Manager input")
@@ -59,9 +62,13 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 		t.Fatal("cannot provision disposable Agent state parent")
 	}
 	defer os.RemoveAll(tasks.DefaultRuntimeMutationDir)
-	tasks.RunManagerPreparedRealityFixture(t, input.Fixture, binary, tasks.DefaultRuntimeMutationDir,
+	expectRecovery := input.ResultAckFault == "restart_failure"
+	tasks.RunManagerPreparedRealityFixture(t, input.Fixture, binary, tasks.DefaultRuntimeMutationDir, expectRecovery,
 		func(ctx context.Context, task tasks.ConfigTask, _ tasks.CredentialRemovalExecutor, active, unit string) (tasks.CredentialRemovalReport, error) {
 			var zero tasks.CredentialRemovalReport
+			if expectRecovery {
+				installRemovalRestartFault(t, unit)
+			}
 			runner := heartbeat.NewRunner(config.Config{
 				ManagerURL: input.ManagerURL, AgentToken: input.Token,
 				AgentID: task.AgentID, ServerID: task.ServerID,
@@ -69,8 +76,29 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 				SingBoxPath: os.Getenv("ROUTEGATE_TEST_SING_BOX"), SingBoxServiceName: unit,
 				ServiceControlEnabled: true, ExperimentalRuntimeMutationFencing: true,
 				ExperimentalCredentialRemoval: true,
+				RemovalRecoveryAudience: input.RecoveryAudience, RemovalRecoveryPublicKey: input.RecoveryPublicKey,
+				RemovalRecoveryAgentGeneration: input.RecoveryGeneration,
 			}, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 			firstErr := runner.Run(ctx, true)
+			path := filepath.Join(tasks.DefaultRuntimeMutationDir, task.CredentialRemoval.OperationID+".json")
+			if expectRecovery {
+				if firstErr == nil || firstErr.Error() != "credential removal requires reconciliation" {
+					return zero, errors.New("Runner did not report the injected restart failure")
+				}
+				if err := runner.Run(ctx, true); err != nil {
+					return zero, isolatedRunnerFailure(err)
+				}
+				var receipt struct {
+					Report            tasks.CredentialRemovalReport
+					Acknowledged      bool
+					RecoveryAttemptID string
+				}
+				data, err := os.ReadFile(path)
+				if err != nil || json.Unmarshal(data, &receipt) != nil || !receipt.Acknowledged || receipt.RecoveryAttemptID == "" {
+					return zero, errors.New("Runner did not checkpoint the recovery observation")
+				}
+				return receipt.Report, nil
+			}
 			if input.ResultAckFault == "none" {
 				if firstErr != nil {
 					return zero, isolatedRunnerFailure(firstErr)
@@ -78,7 +106,6 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 			} else if firstErr == nil || firstErr.Error() != "credential removal result was not acknowledged" {
 				return zero, errors.New("Runner did not surface the injected result acknowledgement failure")
 			}
-			path := filepath.Join(tasks.DefaultRuntimeMutationDir, task.CredentialRemoval.OperationID+".json")
 			before, err := os.ReadFile(path)
 			if err != nil {
 				return zero, errors.New("Runner did not persist a removal receipt")
@@ -107,6 +134,29 @@ func TestCredentialRemovalRealManagerChild(t *testing.T) {
 			}
 			return receipt.Report, nil
 		})
+}
+
+// Fault only the exact restart of this disposable unit. All other commands,
+// including the cleanup, continue to use the original systemctl.
+func installRemovalRestartFault(t *testing.T, unit string) {
+	t.Helper()
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := `#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = restart ] && [ "$2" = "$ROUTEGATE_FIXTURE_UNIT" ]; then
+  exit 1
+fi
+exec "$ROUTEGATE_FIXTURE_SYSTEMCTL" "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROUTEGATE_FIXTURE_SYSTEMCTL", systemctl)
+	t.Setenv("ROUTEGATE_FIXTURE_UNIT", unit)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // Report only fixed errors from the held client; arbitrary transport errors

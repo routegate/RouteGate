@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,7 +28,7 @@ import (
 )
 
 func TestCredentialRemovalManagerAgentReality(t *testing.T) {
-	for _, fault := range []string{"none", "before_result_commit", "after_result_commit"} {
+	for _, fault := range []string{"none", "before_result_commit", "after_result_commit", "restart_failure"} {
 		t.Run(fault, func(t *testing.T) {
 			runCredentialRemovalManagerAgentReality(t, fault)
 		})
@@ -117,7 +118,8 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	manager.MountHeldRemoval(mux, f.svc)
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
-	var heartbeats, polls, claims, results atomic.Int32
+	expectRecovery := fault == "restart_failure"
+	var heartbeats, polls, claims, results, approvals, observations atomic.Int32
 	var faultInjected atomic.Bool
 	httpManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -128,8 +130,21 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		case "/api/v1/agent/credential-removals/claim":
 			claims.Add(1)
 		default:
+			if expectRecovery {
+				switch r.URL.Path {
+				case "/api/v1/agent/credential-removals/" + decision.ApplyJobID + "/recovery-approval":
+					approvals.Add(1)
+					if err := approveRealityRecovery(f, coordinator, decision, private); err != nil {
+						t.Errorf("failed to issue isolated recovery approval: %v", err)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+				case "/api/v1/agent/credential-removals/" + decision.ApplyJobID + "/recovery-observation":
+					observations.Add(1)
+				}
+			}
 			if strings.HasSuffix(r.URL.Path, "/result") {
-				if results.Add(1) == 1 && fault != "none" {
+				if results.Add(1) == 1 && fault != "none" && !expectRecovery {
 					if fault == "after_result_commit" {
 						// Commit through the real handler, then hide its acknowledgement.
 						committed := httptest.NewRecorder()
@@ -159,27 +174,48 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err = json.Unmarshal(baseline, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	input, err := json.Marshal(struct {
-		ManagerURL, Token string
-		ResultAckFault    string
-		Fixture           any
-	}{httpManager.URL, token, fault, struct {
-		BaselineRuntime json.RawMessage           `json:"baselineRuntime"`
-		PublicKey       string                    `json:"publicKey"`
-		Task            *agents.AgentDeliveryTask `json:"task"`
-	}{envelope.SingBox, publicKey, task}})
+	input := struct {
+		ManagerURL, Token  string
+		ResultAckFault     string
+		RecoveryAudience   string
+		RecoveryPublicKey  string
+		RecoveryGeneration int64
+		Fixture            any
+	}{
+		ManagerURL: httpManager.URL, Token: token, ResultAckFault: fault,
+		Fixture: struct {
+			BaselineRuntime json.RawMessage           `json:"baselineRuntime"`
+			PublicKey       string                    `json:"publicKey"`
+			Task            *agents.AgentDeliveryTask `json:"task"`
+		}{envelope.SingBox, publicKey, task},
+	}
+	if expectRecovery {
+		input.RecoveryAudience = decision.Audience
+		input.RecoveryPublicKey = hex.EncodeToString(private.Public().(ed25519.PublicKey))
+		input.RecoveryGeneration = decision.AgentGeneration
+	}
+	wire, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	child := exec.CommandContext(f.ctx, agentBinary, "-test.run=^TestCredentialRemovalRealManagerChild$", "-test.v", "-test.timeout=75s")
 	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1")
-	child.Stdin = bytes.NewReader(input)
+	child.Stdin = bytes.NewReader(wire)
 	out, err := child.CombinedOutput()
 	t.Logf("Runner requests: heartbeat=%d generic=%d claim=%d result=%d", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
 	if err != nil {
 		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+	if expectRecovery {
+		if heartbeats.Load() != 2 || polls.Load() != 2 || claims.Load() != 1 || results.Load() != 1 ||
+			approvals.Load() != 1 || observations.Load() != 1 || faultInjected.Load() {
+			t.Fatal("unexpected requests during recovery observation", heartbeats.Load(), polls.Load(),
+				claims.Load(), results.Load(), approvals.Load(), observations.Load())
+		}
+		assertRealityRecoveryRetained(t, f)
+		return
+	}
 	cycles, deliveries := int32(2), int32(1)
 	if fault == "before_result_commit" {
 		cycles, deliveries = 3, 2
@@ -202,6 +238,55 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
 	}
 	testRemovalTerminalCommit(t, f, runtime, coordinator, decision, proof, signature, token)
+}
+
+func approveRealityRecovery(f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
+	var evidence []byte
+	var now time.Time
+	if err := f.pool.QueryRow(f.ctx, `SELECT evidence,clock_timestamp()
+FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operation).Scan(&evidence, &now); err != nil {
+		return err
+	}
+	digest, err := revocations.RuntimeDigest(evidence)
+	if err != nil {
+		return err
+	}
+	decision := revocations.RemovalRecoveryDecision{
+		Audience: dispatch.Audience, AttemptID: "ddeeff00-1122-4334-8556-778899aabbcc",
+		OperationID: f.operation, JobID: dispatch.ApplyJobID, AccountID: dispatch.AccountID,
+		ServerID: dispatch.ServerID, AgentID: dispatch.AgentID, AgentGeneration: dispatch.AgentGeneration,
+		CandidateVersionID: dispatch.CandidateVersionID, CandidateRuntimeHash: dispatch.CandidateRuntimeHash,
+		FailureReportDigest: digest, ActorID: dispatch.ActorID, SessionID: dispatch.SessionID,
+		Nonce: strings.Repeat("c", 64), SharedRestartConsent: true,
+		IssuedAtUnixMicros: now.UnixMicro(), ExpiresAtUnixMicros: now.Add(45 * time.Second).UnixMicro(),
+	}
+	message, err := decision.SigningBytes()
+	if err != nil {
+		return err
+	}
+	_, err = coordinator.IssueRemovalRecoveryApproval(f.ctx, decision, ed25519.Sign(signer, message))
+	return err
+}
+
+func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
+	t.Helper()
+	var retained bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
+ AND s.active_config_version_id=r.baseline_version_id
+ AND e.evidence->>'state'='recovery_required' AND e.evidence->>'code'='restart_failed'
+ AND o.observation->>'operationId'=h.operation_id::text
+ AND o.observation->>'candidateRuntimeHash'=r.candidate_runtime_hash
+ AND o.observation->>'failureReportDigest'=a.decision->>'failureReportDigest'
+ AND o.observation->>'runtimeState' IN ('running','unverified')
+ AND NOT EXISTS (SELECT 1 FROM routegate_dispatch.confirmed_removals c WHERE c.operation_id=h.operation_id)
+ FROM routegate_dispatch.removal_recovery_observations o
+ JOIN routegate_dispatch.removal_recovery_approvals a USING(attempt_id)
+ JOIN routegate_dispatch.removal_results e USING(operation_id)
+ JOIN routegate_dispatch.held_removals h USING(operation_id)
+ JOIN vpn_credential_revocations r ON r.id=h.operation_id JOIN config_apply_jobs j ON j.id=h.job_id
+ JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
+		t.Fatal("Manager did not retain the exact diagnostic observation and held baseline", err)
+	}
 }
 
 func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {

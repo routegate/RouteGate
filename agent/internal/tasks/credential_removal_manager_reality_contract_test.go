@@ -40,7 +40,7 @@ func TestCredentialRemovalManagerPreparedRealityTraffic(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal("invalid Manager Reality contract")
 	}
-	RunManagerPreparedRealityFixture(t, fixture, binary, filepath.Join(t.TempDir(), "receipts"), func(ctx context.Context, task ConfigTask, executor CredentialRemovalExecutor, active, unit string) (CredentialRemovalReport, error) {
+	RunManagerPreparedRealityFixture(t, fixture, binary, filepath.Join(t.TempDir(), "receipts"), false, func(ctx context.Context, task ConfigTask, executor CredentialRemovalExecutor, active, unit string) (CredentialRemovalReport, error) {
 		return executor.Execute(ctx, task)
 	})
 }
@@ -54,7 +54,7 @@ type ManagerPreparedRealityFixture struct {
 // RunManagerPreparedRealityFixture reuses the same two-account traffic checks
 // for exported preparation and live authenticated Manager delivery. receiptDir must
 // match the executor used by delivery so replay verifies the same durable result.
-func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedRealityFixture, binary, receiptDir string, execute func(context.Context, ConfigTask, CredentialRemovalExecutor, string, string) (CredentialRemovalReport, error)) {
+func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedRealityFixture, binary, receiptDir string, expectRecovery bool, execute func(context.Context, ConfigTask, CredentialRemovalExecutor, string, string) (CredentialRemovalReport, error)) {
 	t.Helper()
 	task := fixture.Task
 	if task.Kind != TaskKindCredentialRemoval || task.CredentialRemoval == nil {
@@ -189,7 +189,29 @@ func RunManagerPreparedRealityFixture(t *testing.T, fixture ManagerPreparedReali
 		streams = append(streams, response.Body)
 	}
 
+	var before RuntimeGeneration
+	if expectRecovery {
+		before, err = adapter.ObserveGeneration(ctx, active)
+		if err != nil {
+			t.Fatal("cannot observe disposable runtime before injected restart failure", err)
+		}
+	}
 	report, err := execute(ctx, task, executor, active, unit)
+	if expectRecovery {
+		if err != nil || report.State != "recovery_required" || report.Code != "restart_failed" ||
+			report.OperationID != task.CredentialRemoval.OperationID {
+			t.Fatal("isolated Agent did not record the expected restart failure", err, report.State, report.Code)
+		}
+		after, err := adapter.ObserveGeneration(ctx, active)
+		if err != nil || after != before {
+			t.Fatal("the disposable runtime changed generation during observation", err)
+		}
+		if _, err := os.Stat(filepath.Join(receiptDir, "inflight.json")); err != nil {
+			t.Fatal("the runtime mutation fence was lost", err)
+		}
+		removalWaitTraffic(t, ctx, survivor, origin.URL)
+		return
+	}
 	if err != nil || report.State != "succeeded" || report.OperationID != task.CredentialRemoval.OperationID ||
 		report.ActiveRuntimeHash != task.CredentialRemoval.CandidateRuntimeHash ||
 		report.SessionEffect != "shared_process_restart_observed" {
