@@ -433,7 +433,7 @@ rg_update_require_role_backup() {
 }
 
 rg_update_restore_management_backup() {
-  local backup_dir=$1 db_url=$2 restore_database=${3:-0}
+  local backup_dir=$1 db_url=$2 restore_database=${3:-0} prior_db_restore_rc=${4:-0}
   local manager_bin migrations_dir frontend_dir manager_unit manager_env
   local migrations_parent frontend_parent restore_rc=0 rollback_rc=0
 
@@ -461,7 +461,7 @@ rg_update_restore_management_backup() {
     rg_update_die "migrator backup is incomplete or unsafe"
     return 1
   }
-  RG_UPDATE_DB_RESTORE_RC=0
+  RG_UPDATE_DB_RESTORE_RC=$prior_db_restore_rc
   if [[ "$restore_database" == "1" ]]; then
     if [[ -z "$db_url" || ! -s "$backup_dir/routegate.pgdump" ]]; then
       RG_UPDATE_DB_RESTORE_RC=1
@@ -497,11 +497,15 @@ rg_update_restore_management_backup() {
     rg_update_die "database rollback is incomplete; Manager remains stopped"
     return 1
   fi
+  if ((rollback_rc != 0)); then
+    rg_update_die "rollback files are incomplete; services remain stopped"
+    return 1
+  fi
   rg_update_verify_restored_runtime "$manager_env" || {
     rg_update_die "restored runtime verification failed; Manager remains stopped"
     return 1
   }
-  systemctl daemon-reload || rollback_rc=1
+  systemctl daemon-reload || return 1
   systemctl start "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1 || rollback_rc=1
   rg_update_log "Management rollback attempt completed; backup retained at $backup_dir"
   return "$rollback_rc"

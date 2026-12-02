@@ -168,8 +168,7 @@ rollback_database() {
     done < <(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC")
     ((target_seen == 1)) || { rg_update_die "backup schema is not in the migration history"; return 1; }
   fi
-  pg_restore --clean --if-exists --no-owner --no-privileges --exit-on-error \
-    --dbname="$DB_URL" "$BACKUP_DIR/routegate.pgdump" >/dev/null || { rg_update_die "pg_restore of the backup failed"; return 1; }
+  rg_update_restore_database "$BACKUP_DIR" "$DB_URL" >/dev/null || { rg_update_die "pg_restore of the backup failed"; return 1; }
   log "database rollback restored backup schema=${CURRENT_SCHEMA}"
 }
 
@@ -183,20 +182,21 @@ manager_healthy() { # attempts
 }
 
 on_error() {
-  local rc=$? restore_rc=0 schema newer migrations_dir
+  local rc=$? restore_rc=0 db_restore_rc=0 schema newer migrations_dir
   trap - ERR
   set +e
   log "FAILED at stage=${STAGE} status=${rc}"
   if ((MUTATED == 1)); then
     log "restoring the previous Manager from ${BACKUP_DIR}"
-    systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1
-    if ((DB_MAY_BE_MUTATED == 1)); then
-      rollback_database || restore_rc=1
+    if ! systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1; then
+      db_restore_rc=1
+    elif ((DB_MAY_BE_MUTATED == 1)); then
+      rollback_database || db_restore_rc=$?
     fi
     # Restores binary, the previous migrations directory (so the old build can
     # never apply 000156+ again), frontend, unit and env, then starts Manager.
-    rg_update_restore_management_backup "$BACKUP_DIR" "$DB_URL" 0 || restore_rc=1
-    if manager_healthy 45; then log "rollback manager health=ok"; else log "rollback manager health=FAILED"; restore_rc=1; fi
+    rg_update_restore_management_backup "$BACKUP_DIR" "$DB_URL" 0 "$db_restore_rc" || restore_rc=1
+    if ((restore_rc == 0)) && manager_healthy 45; then log "rollback manager health=ok"; else log "rollback manager health=FAILED"; restore_rc=1; fi
     schema=$(psql "$DB_URL" -X -qAtc "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1" 2>/dev/null)
     newer=$(psql "$DB_URL" -X -qAtc "SELECT count(*) FROM schema_migrations WHERE version > '${CURRENT_SCHEMA}'" 2>/dev/null)
     migrations_dir=$(rg_update_path /opt/routegate-manager/migrations)

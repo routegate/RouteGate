@@ -833,15 +833,19 @@ rg_update_restore_backup() {
     rg_update_die "database rollback is incomplete; Manager remains stopped"
     return 1
   fi
+  if ((rollback_rc != 0)); then
+    rg_update_die "rollback files are incomplete; services remain stopped"
+    return 1
+  fi
   rg_update_verify_restored_runtime "$manager_env" || {
     rg_update_die "restored runtime verification failed; Manager remains stopped"
     return 1
   }
 
-  systemctl daemon-reload || rollback_rc=1
+  systemctl daemon-reload || return 1
   if ! rg_update_wait_manager 45; then
-    rollback_rc=1
     rg_update_log "rollback readiness manager=failed"
+    return 1
   fi
   if ! rg_update_wait_agent 30; then
     rollback_rc=1
