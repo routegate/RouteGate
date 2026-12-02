@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,12 +156,63 @@ func TestExternalMigrationPublishedSchemaUpgrade(t *testing.T) {
 VALUES ($1,'disposable-release-upgrade-placeholder',$2) RETURNING id::text`, email, displayName).Scan(&userID); err != nil {
 		t.Fatal("seed existing release account", err)
 	}
-	apply(copyMigrationsBefore(t, migrations, "000156"), "000155_config_apply_trigger_invariant_repair")
+	const releaseVersion = "000155_config_apply_trigger_invariant_repair"
+	releaseMigrations := copyMigrationsBefore(t, migrations, "000156")
+	apply(releaseMigrations, releaseVersion)
+	backupDir := t.TempDir()
+	dump := exec.CommandContext(ctx, "pg_dump", "--format=custom",
+		"--file", filepath.Join(backupDir, "routegate.pgdump"), "--dbname", databaseURL)
+	if out, err := dump.CombinedOutput(); err != nil {
+		t.Fatalf("dump published PostgreSQL schema: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "manager.env"),
+		[]byte("ROUTEGATE_DATABASE_MIGRATION_MODE=startup\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	apply(migrations, "000170_credential_removal_dispatch_stages")
 
 	var actualEmail, actualName string
 	if err := pool.QueryRow(ctx, `SELECT email,display_name FROM public.users WHERE id=$1::uuid`, userID).
 		Scan(&actualEmail, &actualName); err != nil || actualEmail != email || actualName != displayName {
 		t.Fatal("existing release account changed during schema upgrade", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE public.users SET display_name='Changed after upgrade' WHERE id=$1::uuid`, userID); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := pool.Query(ctx, `SELECT version FROM public.schema_migrations
+WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(applied) != 15 {
+		t.Fatal("expected exactly the applied 156–170 migrations", len(applied), err)
+	}
+	const deployScript = "../../../scripts/deploy-production-like-bundle.sh"
+	for _, version := range applied {
+		if err := runProductionLikeDownMigration(ctx, deployScript, databaseURL, migrations, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := versions.AppliedSchemaVersion(ctx); err != nil || got != releaseVersion {
+		t.Fatalf("downgraded version = %q, want %q: %v", got, releaseVersion, err)
+	}
+	if testTableExists(t, ctx, pool, "vpn_credential_removal_dispatch_stages") {
+		t.Fatal("schema 170 table survived the down migrations")
+	}
+
+	restore := exec.CommandContext(ctx, "bash", "-e", "-c",
+		`source "$1"; rg_update_restore_database "$2" "$3"`, "routegate-test",
+		"../../../scripts/routegate-update-core.sh", backupDir, databaseURL)
+	if out, err := restore.CombinedOutput(); err != nil {
+		t.Fatalf("restore published PostgreSQL snapshot: %v\n%s", err, out)
+	}
+	if err := RequireAppliedMigrations(ctx, pool, releaseMigrations); err != nil {
+		t.Fatal("restored migration history did not match the published release", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT display_name FROM public.users WHERE id=$1::uuid`, userID).
+		Scan(&actualName); err != nil || actualName != displayName {
+		t.Fatal("published snapshot did not restore the original account data", err)
 	}
 }
