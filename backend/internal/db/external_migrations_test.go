@@ -2,12 +2,14 @@ package db
 
 import (
 	"context"
-	"log/slog"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -108,5 +110,57 @@ func TestExternalMigrationRejectsShadowedLedgerLookup(t *testing.T) {
 	}
 	if err=RequireAppliedMigrations(ctx,shadow,"../../migrations");err!=nil {
 		t.Fatal("migration ledger changed after shadowed-session rehearsal",err)
+	}
+}
+
+func TestExternalMigrationPublishedSchemaUpgrade(t *testing.T) {
+	databaseURL := os.Getenv("ROUTEGATE_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	pool, err := Connect(ctx, databaseURL, logger)
+	if err != nil {
+		t.Fatal("connect to disposable PostgreSQL", err)
+	}
+	defer pool.Close()
+	var database string
+	if err := pool.QueryRow(ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
+		t.Fatal("published schema rehearsal requires routegate_ci", err)
+	}
+	resetPublicSchema(t, ctx, pool)
+
+	const migrations = "../../migrations"
+	versions := NewSchemaVersionRepository(pool)
+	apply := func(dir, want string) {
+		t.Helper()
+		if err := Migrate(ctx, pool, dir, logger); err != nil {
+			t.Fatalf("migrate to %s: %v", want, err)
+		}
+		if err := RequireAppliedMigrations(ctx, pool, dir); err != nil {
+			t.Fatalf("inspect migration history at %s: %v", want, err)
+		}
+		if got, err := versions.AppliedSchemaVersion(ctx); err != nil || got != want {
+			t.Fatalf("applied version = %q, want %q: %v", got, want, err)
+		}
+	}
+	// v0.1.0 ended at 104 and v0.2.0-rc.2 ended at 155.
+	apply(copyMigrationsBefore(t, migrations, "000105"), "000104_vpn_core_installation_jobs")
+	const email = "release-upgrade@installer.invalid"
+	const displayName = "Existing release account"
+	var userID string
+	if err := pool.QueryRow(ctx, `INSERT INTO public.users(email,password_hash,display_name)
+VALUES ($1,'disposable-release-upgrade-placeholder',$2) RETURNING id::text`, email, displayName).Scan(&userID); err != nil {
+		t.Fatal("seed existing release account", err)
+	}
+	apply(copyMigrationsBefore(t, migrations, "000156"), "000155_config_apply_trigger_invariant_repair")
+	apply(migrations, "000170_credential_removal_dispatch_stages")
+
+	var actualEmail, actualName string
+	if err := pool.QueryRow(ctx, `SELECT email,display_name FROM public.users WHERE id=$1::uuid`, userID).
+		Scan(&actualEmail, &actualName); err != nil || actualEmail != email || actualName != displayName {
+		t.Fatal("existing release account changed during schema upgrade", err)
 	}
 }
