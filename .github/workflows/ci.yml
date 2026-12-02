@@ -49,6 +49,11 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Install PostgreSQL 16 client for PostgreSQL 16 service
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+
       - name: Verify real Manager PostgreSQL removal candidate against independent Agent executor
         run: |
           set -euo pipefail
