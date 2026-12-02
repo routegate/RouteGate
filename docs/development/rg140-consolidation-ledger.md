@@ -8,6 +8,20 @@
 
 **Status: NOT RELEASE-READY / NO-GO. No production deployments, schema writes or Agent credential removal.**
 
+## Rollback consolidation checkpoint — 2 December 2026
+
+The generated bootstrap and real Reality traffic checks passed in [CI 3169](https://github.com/routegate/RouteGate/actions/runs/46859928375) on `63a0247f`. That run also verified schema 170 → 155 and snapshot recovery. The November audit below records the earlier state.
+
+| Historical changes | Coverage in #812 |
+| --- | --- |
+| #651, #654, #655 | Shared Management and Hybrid rollback withholds service startup after database recovery, required file restoration or systemd reload fails. The Manager publication scripts and the full deploy script propagate the result of their database rollback. |
+| #656, #657 | The common migration-mode guard checks the installed and backup environment before database rollback. Matching modes permit restoration of a changed unit. The historical byte-for-byte environment and unit guard is broader than this check. |
+| #658 | The restored Workspace leg exercises the shared database restore with a restricted Manager login after restoring its grants. |
+
+The four shell suites covering shared rollback and Manager publication passed locally with service and database stubs after `b727b27e`. The Manager update suite also passed with the mode-change regression on `ca1226bf`. GitHub Actions had no run for `ca1226bf` at this checkpoint. Full service rollback with real systemd and PostgreSQL remains open.
+
+The PRs form a dependency chain. #642 feeds #643, #648 feeds #649, and #653 feeds #654. Review downstream changes before retiring those branches.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes
