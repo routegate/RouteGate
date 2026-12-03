@@ -337,9 +337,13 @@ def exercise(work, manager):
             else:
                 restart = "no"
             raise RuntimeError(f"{error} (agent_restarted={restart})") from None
-        # Successful installation must release durable admission before config apply.
+        # Manager reports success before the Agent receives the response
+        # and releases its local lease. Wait for that separate boundary.
         install_intent = Path("/var/lib/routegate-agent/runtime-mutations/mutation-inflight.json")
-        require(not install_intent.exists(),
+        release_deadline = time.monotonic() + 10
+        while os.path.lexists(install_intent) and time.monotonic() < release_deadline:
+            time.sleep(0.1)
+        require(not os.path.lexists(install_intent),
                 "Successful VPN Core installation retained runtime mutation intent")
         print("[remote-vpn-e2e] sing-box installation completed; admission released.", flush=True)
         api.call("POST", base + "/protocol-settings/recommended", {"serverName": TARGET})
