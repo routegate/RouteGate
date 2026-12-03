@@ -746,6 +746,106 @@ rg_update_wait_agent() {
   rg_update_die "agent did not become active within ${attempts}s"
 }
 
+rg_update_prepare_atomic_down_migration() {
+  local source_file=$1
+  local output_file=$2
+
+  python3 - "$source_file" "$output_file" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source_path = Path(sys.argv[1])
+output_path = Path(sys.argv[2])
+lines = source_path.read_text().splitlines(keepends=True)
+
+
+def meaningful_indices(items):
+    result = []
+    for index, line in enumerate(items):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        result.append(index)
+    return result
+
+
+indices = meaningful_indices(lines)
+if not indices:
+    raise SystemExit("down migration is empty")
+
+begin_re = re.compile(r"^BEGIN(?:\s+TRANSACTION)?;$", re.IGNORECASE)
+commit_re = re.compile(r"^COMMIT;$", re.IGNORECASE)
+first = indices[0]
+last = indices[-1]
+has_begin = bool(begin_re.fullmatch(lines[first].strip()))
+has_commit = bool(commit_re.fullmatch(lines[last].strip()))
+
+if has_begin != has_commit:
+    raise SystemExit("down migration has an unmatched outer transaction boundary")
+if has_begin:
+    del lines[last]
+    del lines[first]
+
+for line in lines:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("--"):
+        continue
+    if begin_re.fullmatch(stripped) or commit_re.fullmatch(stripped) or stripped.upper() == "ROLLBACK;":
+        raise SystemExit("down migration contains transaction control that the atomic rollback runner cannot safely own")
+
+output_path.write_text("".join(lines))
+PY
+}
+
+rg_update_run_atomic_down_migration() {
+  local db_url=$1
+  local down_file=$2
+  local version=$3
+  local transaction_file
+  local rc=0
+
+  [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+    printf '[routegate-update] invalid rollback migration identifier\n' >&2
+    return 1
+  }
+  [[ -f "$down_file" && ! -L "$down_file" ]] || {
+    printf '[routegate-update] unsafe rollback migration file: %s\n' "$down_file" >&2
+    return 1
+  }
+
+  transaction_file=$(mktemp /tmp/routegate-down-migration.XXXXXX.sql) || return 1
+  if ! rg_update_prepare_atomic_down_migration "$down_file" "$transaction_file"; then
+    rm -f -- "$transaction_file"
+    return 1
+  fi
+  cat >>"$transaction_file" <<'SQL'
+
+DELETE FROM public.schema_migrations
+WHERE version = :'rg_migration_version';
+SQL
+
+  psql "$db_url" \
+    -X \
+    -v ON_ERROR_STOP=1 \
+    -v rg_migration_version="$version" \
+    --single-transaction \
+    -f "$transaction_file" >/dev/null || rc=$?
+  rm -f -- "$transaction_file"
+  return "$rc"
+}
+
+rg_update_read_database_schema() {
+  local version
+  version=$(psql "$1" -X -v ON_ERROR_STOP=1 -qAtc \
+    "SELECT version FROM public.schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || return 1
+  [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+    rg_update_die "database migration history has no valid current schema"
+    return 1
+  }
+  printf '%s\n' "$version"
+}
+
 # Check the entire rollback range before executing any down migration.
 # The remaining arguments form the command that applies one atomic down file.
 rg_update_downgrade_schema() {
@@ -786,8 +886,7 @@ rg_update_downgrade_schema() {
       return 1
     }
   done
-  current=$(psql "$db_url" -X -v ON_ERROR_STOP=1 -qAtc \
-    "SELECT version FROM public.schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || return 1
+  current=$(rg_update_read_database_schema "$db_url") || return 1
   [[ "$current" == "$target" ]] || {
     rg_update_die "database down-migration did not reach the backup schema"
     return 1
@@ -796,7 +895,7 @@ rg_update_downgrade_schema() {
 
 # Restore the security boundary recorded in the same backup as Manager's mode.
 rg_update_restore_database() {
-  local backup_dir=$1 db_url=$2 mode
+  local backup_dir=$1 db_url=$2 target_schema=${3:-} mode migrations_dir
   local -a options=(--single-transaction --clean --if-exists)
   mode=$(rg_update_read_environment_value "$backup_dir/manager.env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
   case "$mode" in
@@ -804,13 +903,19 @@ rg_update_restore_database() {
     external) ;; # Preserve recorded owners and ACLs; never grant blanket DML.
     *) rg_update_die "unknown migration mode in database backup"; return 1 ;;
   esac
+  if [[ -n "$target_schema" ]]; then
+    pg_restore --list "$backup_dir/routegate.pgdump" >/dev/null || return 1
+    migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
+    rg_update_downgrade_schema "$db_url" "$target_schema" "$migrations_dir" \
+      rg_update_run_atomic_down_migration || return 1
+  fi
   pg_restore "${options[@]}" --exit-on-error --dbname="$db_url" "$backup_dir/routegate.pgdump"
 }
 
 rg_update_restore_backup() {
   local backup_dir=$1
   local db_url=$2
-  local restore_database=${3:-0} prior_db_restore_rc=${4:-0}
+  local restore_database=${3:-0} prior_db_restore_rc=${4:-0} target_schema=${5:-}
   local manager_bin agent_bin migrations_dir frontend_dir manager_unit agent_unit manager_env
   local migrations_parent frontend_parent
   local restore_rc=0 rollback_rc=0
@@ -861,8 +966,8 @@ rg_update_restore_backup() {
       rollback_rc=1
       printf '%s WARNING: database restore requested but database backup is unavailable\n' "$RG_UPDATE_LOG_PREFIX" >&2
     else
-      # Keep the pre-restore database intact if any restore command fails.
-      rg_update_restore_database "$backup_dir" "$db_url" >/dev/null || restore_rc=$?
+      # The snapshot restore applies as one transaction after the schema downgrade.
+      rg_update_restore_database "$backup_dir" "$db_url" "$target_schema" >/dev/null || restore_rc=$?
       RG_UPDATE_DB_RESTORE_RC=$restore_rc
       if ((RG_UPDATE_DB_RESTORE_RC != 0)); then
         rollback_rc=1

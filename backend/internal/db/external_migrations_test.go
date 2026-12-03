@@ -121,7 +121,7 @@ func TestExternalMigrationPublishedSchemaUpgrade(t *testing.T) {
 	if databaseURL == "" {
 		t.Skip("requires disposable PostgreSQL")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	pool, err := Connect(ctx, databaseURL, logger)
@@ -241,6 +241,11 @@ RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err !
 		if releaseBundle == "" {
 			t.Fatal("systemd rollback rehearsal requires the verified published release bundle")
 		}
+		candidate := os.Getenv("ROUTEGATE_TEST_ROLLBACK_CANDIDATE")
+		proxy := os.Getenv("ROUTEGATE_TEST_ROLLBACK_PROXY")
+		if candidate == "" || proxy == "" {
+			t.Fatal("systemd rollback rehearsal requires candidate binaries and the verified sing-box fixture")
+		}
 		agentConfig := filepath.Join(backupDir, "release-agent.yaml")
 		if err := os.WriteFile(agentConfig, []byte("agent_token: "+agentToken+"\n"), 0600); err != nil {
 			t.Fatal("write disposable Agent token", err)
@@ -251,7 +256,8 @@ RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err !
 			}
 			restore := exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
 				"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
-				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role, releaseBundle, agentConfig)
+				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role, releaseBundle, agentConfig, candidate, proxy, releaseVersion,
+				"000170_credential_removal_dispatch_stages")
 			if out, err := restore.CombinedOutput(); err != nil {
 				t.Fatalf("%s systemd rollback: %v\n%s", role, err, out)
 			}
@@ -267,6 +273,9 @@ FROM agents WHERE id=$1::uuid`, releaseAgentID).Scan(&accepted); err != nil || !
 				}
 			}
 			t.Logf("%s systemd rollback passed", role)
+			if role == "release" {
+				t.Log("published-to-candidate Hybrid upgrade and TERM rollback passed while the sing-box stream stayed open")
+			}
 		}
 	} else {
 		restore := exec.CommandContext(ctx, "bash", "-e", "-c",
@@ -275,6 +284,9 @@ FROM agents WHERE id=$1::uuid`, releaseAgentID).Scan(&accepted); err != nil || !
 		if out, err := restore.CombinedOutput(); err != nil {
 			t.Fatalf("restore published PostgreSQL snapshot: %v\n%s", err, out)
 		}
+	}
+	if testTableExists(t, ctx, pool, "vpn_credential_removal_dispatch_stages") {
+		t.Fatal("candidate schema leaked past the systemd rollback")
 	}
 	if err := RequireAppliedMigrations(ctx, pool, releaseMigrations); err != nil {
 		t.Fatal("restored migration history did not match the published release", err)

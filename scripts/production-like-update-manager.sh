@@ -153,7 +153,7 @@ wait_for_active_agent_jobs() { # same drain as deploy-production-like-bundle.sh
 rollback_database() {
   local migrations_dir
   migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
-  rg_update_downgrade_schema "$DB_URL" "$CURRENT_SCHEMA" "$migrations_dir" \
+  ROUTEGATE_DOWN_MIGRATION_CORE="$CORE" rg_update_downgrade_schema "$DB_URL" "$CURRENT_SCHEMA" "$migrations_dir" \
     bash "$DOWN_RUNNER" --run-down-migration || return 1
   rg_update_restore_database "$BACKUP_DIR" "$DB_URL" >/dev/null || return 1
   log "database rollback restored backup schema=${CURRENT_SCHEMA}"

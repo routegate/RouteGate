@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Invoked by the published-schema rehearsal on a disposable GitHub runner.
 set -Eeuo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && $# == 6 && $EUID == 0 ]] || exit 2
+[[ ${GITHUB_ACTIONS:-} == true && $# == 10 && $EUID == 0 ]] || exit 2
 export PATH="$1:/usr/sbin:/usr/bin:/sbin:/bin"
 archive=$2
 database_url=$3
@@ -19,7 +19,12 @@ export RG_UPDATE_AGENT_SERVICE="routegate-rollback-agent-${fixture##*.}.service"
 export RG_UPDATE_HEALTH_URL="file://$fixture/version"
 unit="/run/systemd/system/$RG_UPDATE_MANAGER_SERVICE"
 agent_unit="/run/systemd/system/$RG_UPDATE_AGENT_SERVICE"
+probe_pid=""
 cleanup() {
+  if [[ -n "$probe_pid" ]]; then
+    kill "$probe_pid" 2>/dev/null || true
+    wait "$probe_pid" 2>/dev/null || true
+  fi
   systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1 || true
   if [[ "$role" != management ]]; then
     systemctl stop "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || true
@@ -141,8 +146,8 @@ fi
 
 cp "$archive" "$backup/routegate.pgdump"
 restore_backup
-if [[ "$role" == release ]]; then
-  ready=0
+verify_live_pair() {
+  local expected_dir=$1 ready=0 accepted=0 pid agent_pid invocation
   for _ in {1..20}; do
     if curl -fsS --max-time 1 "$RG_UPDATE_HEALTH_URL" >/dev/null; then
       ready=1
@@ -151,13 +156,13 @@ if [[ "$role" == release ]]; then
     systemctl is-active --quiet "$RG_UPDATE_MANAGER_SERVICE" || break
     sleep 0.5
   done
-  (( ready == 1 )) || { printf 'Restored release Manager did not become healthy.\n' >&2; exit 1; }
+  (( ready == 1 )) || { printf 'Expected Manager did not become healthy.\n' >&2; exit 1; }
   pid=$(systemctl show -p MainPID --value "$RG_UPDATE_MANAGER_SERVICE")
   [[ "$pid" =~ ^[1-9][0-9]*$ ]]
-  cmp -s "$backup/routegate-manager" "/proc/$pid/exe"
+  cmp -s "$expected_dir/routegate-manager" "/proc/$pid/exe"
   agent_pid=$(systemctl show -p MainPID --value "$RG_UPDATE_AGENT_SERVICE")
   [[ "$agent_pid" =~ ^[1-9][0-9]*$ ]]
-  cmp -s "$backup/routegate-agent" "/proc/$agent_pid/exe"
+  cmp -s "$expected_dir/routegate-agent" "/proc/$agent_pid/exe"
   invocation=$(systemctl show -p InvocationID --value "$RG_UPDATE_AGENT_SERVICE")
   [[ "$invocation" =~ ^[0-9a-f]{32}$ ]]
   accepted=0
@@ -169,7 +174,55 @@ if [[ "$role" == release ]]; then
     systemctl is-active --quiet "$RG_UPDATE_AGENT_SERVICE" || break
     sleep 0.5
   done
-  (( accepted == 1 )) || { printf 'Restored release Agent did not complete a heartbeat.\n' >&2; exit 1; }
+  (( accepted == 1 )) || { printf 'Expected Agent did not complete a heartbeat.\n' >&2; exit 1; }
+}
+
+if [[ "$role" == release ]]; then
+  verify_live_pair "$backup"
+  published_schema=$9
+  candidate_schema=${10}
+  candidate_dir="$fixture/candidate"
+  mkdir -p "$candidate_dir"/{manager,frontend,systemd}
+  cp -a "$7/bin" "$candidate_dir/bin"
+  cp -a "$script_dir/../backend/migrations" "$candidate_dir/manager/migrations"
+  cp "$unit" "$candidate_dir/systemd/routegate-manager.service"
+  cp "$agent_unit" "$candidate_dir/systemd/routegate-agent.service"
+  upgrade_backup="$fixture/upgrade-backup"
+  [[ $(rg_update_read_database_schema "$database_url") == "$published_schema" ]]
+  rg_update_create_role_backup hybrid "$upgrade_backup" "$database_url"
+
+  python3 "$script_dir/test-rollback-proxy-continuity.py" "$8" "$fixture" &
+  probe_pid=$!
+  for _ in {1..50}; do
+    [[ ! -f "$fixture/proxy-ready" ]] || break
+    kill -0 "$probe_pid"
+    sleep 0.1
+  done
+  [[ -f "$fixture/proxy-ready" ]]
+
+  rollback_after_term() {
+    trap - TERM
+    rg_update_restore_role_backup hybrid "$upgrade_backup" "$database_url" 1 "$published_schema" || exit 1
+    exit 143
+  }
+  set +e
+  (
+    set -e
+    trap rollback_after_term TERM
+    rg_update_apply_role_files hybrid "$candidate_dir"
+    rg_update_start_and_validate_role hybrid "$database_url" "$candidate_schema"
+    verify_live_pair "$candidate_dir/bin"
+    kill -TERM "$BASHPID"
+    exit 1
+  )
+  interrupted_rc=$?
+  set -e
+  [[ "$interrupted_rc" == 143 ]]
+  verify_live_pair "$upgrade_backup"
+  [[ $(rg_update_read_database_schema "$database_url") == "$published_schema" ]]
+  touch "$fixture/proxy-finished"
+  wait "$probe_pid"
+  probe_pid=""
 else
   wait_version baseline "$RG_UPDATE_MANAGER_SERVICE" "$marker"
 fi

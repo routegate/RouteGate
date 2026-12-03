@@ -433,7 +433,7 @@ rg_update_require_role_backup() {
 }
 
 rg_update_restore_management_backup() {
-  local backup_dir=$1 db_url=$2 restore_database=${3:-0} prior_db_restore_rc=${4:-0}
+  local backup_dir=$1 db_url=$2 restore_database=${3:-0} prior_db_restore_rc=${4:-0} target_schema=${5:-}
   local manager_bin migrations_dir frontend_dir manager_unit manager_env
   local migrations_parent frontend_parent restore_rc=0 rollback_rc=0
 
@@ -467,7 +467,7 @@ rg_update_restore_management_backup() {
     if [[ -z "$db_url" || ! -s "$backup_dir/routegate.pgdump" ]]; then
       RG_UPDATE_DB_RESTORE_RC=1
     else
-      rg_update_restore_database "$backup_dir" "$db_url" >/dev/null || restore_rc=$?
+      rg_update_restore_database "$backup_dir" "$db_url" "$target_schema" >/dev/null || restore_rc=$?
       RG_UPDATE_DB_RESTORE_RC=$restore_rc
     fi
     if ((RG_UPDATE_DB_RESTORE_RC != 0)); then
@@ -536,14 +536,14 @@ rg_update_restore_vpn_backup() {
 }
 
 rg_update_restore_role_backup() {
-  local role=$1 backup_dir=$2 db_url=${3:-} restore_database=${4:-0}
+  local role=$1 backup_dir=$2 db_url=${3:-} restore_database=${4:-0} target_schema=${5:-}
   rg_update_validate_role "$role" || return 1
   case "$role" in
-    management) rg_update_restore_management_backup "$backup_dir" "$db_url" "$restore_database" ;;
+    management) rg_update_restore_management_backup "$backup_dir" "$db_url" "$restore_database" 0 "$target_schema" ;;
     vpn) rg_update_restore_vpn_backup "$backup_dir" ;;
     hybrid)
       rg_update_require_role_backup "$backup_dir" hybrid || return 1
-      rg_update_restore_backup "$backup_dir" "$db_url" "$restore_database"
+      rg_update_restore_backup "$backup_dir" "$db_url" "$restore_database" 0 "$target_schema"
       ;;
   esac
 }

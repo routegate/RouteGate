@@ -24,6 +24,7 @@ BACKUP_ROOT=${RG_UPDATE_BACKUP_ROOT:-/root/routegate-backups}
 WORK_DIR=""
 BACKUP_DIR=""
 DB_URL=""
+DB_BASELINE_SCHEMA=""
 ROLE=""
 TARGET_ARCH=""
 MUTATED=0
@@ -415,7 +416,7 @@ rollback() {
   if [[ "$MUTATED" == "1" && -n "$BACKUP_DIR" && -n "$ROLE" ]]; then
     log "failure stage=$STAGE; starting role-aware rollback"
 
-    rg_update_restore_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL" "$DB_MAY_BE_MUTATED" \
+    rg_update_restore_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL" "$DB_MAY_BE_MUTATED" "$DB_BASELINE_SCHEMA" \
       || platform_rollback_rc=$?
     rg_update_restore_toolchain_backup "$BACKUP_DIR" \
       || toolchain_rollback_rc=$?
@@ -534,11 +535,17 @@ main() {
 
   if rg_update_role_has_management "$ROLE"; then
     DB_URL=$(rg_update_read_administrative_database_url)
+    DB_BASELINE_SCHEMA=$(rg_update_read_database_schema "$DB_URL")
   fi
 
   STAGE=backup
   BACKUP_DIR="${BACKUP_ROOT%/}/update-${ROLE}-${EXPECTED_COMMIT}-$(date -u +%Y%m%dT%H%M%SZ)"
   rg_update_create_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL"
+  if rg_update_role_has_management "$ROLE"; then
+    [[ $(rg_update_read_database_schema "$DB_URL") == "$DB_BASELINE_SCHEMA" ]] ||
+      die "database schema changed while creating the update backup"
+    printf '%s\n' "$DB_BASELINE_SCHEMA" > "$BACKUP_DIR/database-schema"
+  fi
   rg_update_create_toolchain_backup "$BACKUP_DIR"
   create_dispatch_units_backup "$ROLE" "$BACKUP_DIR"
   trap rollback ERR
