@@ -168,6 +168,24 @@ updater or service automatically invokes it. It does not start Manager or
 change any PostgreSQL roles. The caller must keep older Manager binaries
 excluded and serialize administrative changes.
 
+## Manager readiness after credential recovery — 3 December 2026
+
+The clean-host CI job reuses the disposable PostgreSQL installation and the
+installer-generated Manager environment. It installs the verified release
+bundle's Manager, migrator, migration catalog and canonical systemd unit onto
+the runner. Only fixture loopback ports are remapped.
+
+The real unit must log a latch refusal with conversion pending. The explicit
+recovery must also refuse while the old database role can log in and leave
+the marker intact. After disabling that login, the operation completes under
+the same host lock. systemd starts and restarts the bundled Manager, which
+must answer its HTTP health endpoint as the unprivileged service account
+while PostgreSQL sees the restricted runtime role in use. The old role must
+remain NOLOGIN.
+
+This is an isolated acceptance test for manual recovery from a pinned state.
+The regular installer and updater have no new automatic conversion step.
+
 ## Host lock consolidation — 3 December 2026
 
 The install, update, recovery, Manager publication, production-like rollback cycle, and Agent repair entry points now serialize on `/run/lock/routegate-update.lock`. Installer and recovery keep their existing operation locks for compatibility with older tools and take them after the shared lock. The rollback cycle keeps its outer workflow lock and holds the shared lock across both deploys and all validations. Nested deploy and down-migration commands use the same inherited descriptor and reject a missing or mismatched descriptor.
