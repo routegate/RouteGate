@@ -22,6 +22,14 @@ The four shell suites covering shared rollback and Manager publication passed lo
 
 The PRs form a dependency chain. #642 feeds #643, #648 feeds #649, and #653 feeds #654. Review downstream changes before retiring those branches.
 
+## Release rollback acceptance — 3 December 2026
+
+[CI 3176](https://github.com/routegate/RouteGate/actions/runs/47037205264), [Workspace 1171](https://github.com/routegate/RouteGate/actions/runs/47037205306) and [Documentation 305](https://github.com/routegate/RouteGate/actions/runs/47037205229) passed on `0397d54e`. The published-schema rehearsal upgraded 104 → 155 → 170 and downgraded to 155. Management and Hybrid held services stopped after a failed PostgreSQL restore. On successful restore, systemd ran the published v0.2.0-rc.2 Manager and Agent, Manager passed HTTP readiness and the restored database recorded the Agent heartbeat. Candidate processes in these rollback fixtures were stand-ins.
+
+The three publication and deploy scripts share the down-migration inventory and execution sequence. The common helper checks the complete range before applying any down file, verifies the backup schema afterward, and then lets the callers restore the snapshot through the existing transaction and migration-mode policy. The published-schema rehearsal uses the same helper and checks that a missing down file leaves the newest schema in place.
+
+Remaining release acceptance includes an update from the published services to actual candidate binaries, interruption and traffic continuity during Hybrid updates, and clean-host DNS/TLS acceptance. The protected revocation path still requires controlled provisioning of separate signer/coordinator authority and an authorized production transport. Historical branches remain sources for the dependency and semantic duplicate review.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes

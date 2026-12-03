@@ -150,25 +150,12 @@ wait_for_active_agent_jobs() { # same drain as deploy-production-like-bundle.sh
   done
 }
 
-# Restore order of deploy-production-like-bundle.sh (rollback_database_to_backup):
-# undo newer migrations with their atomic down files, then pg_restore --clean.
 rollback_database() {
-  local migrations_dir version down_file current target_seen=0
+  local migrations_dir
   migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
-  current=$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || return 1
-  if [[ "$current" != "$CURRENT_SCHEMA" ]]; then
-    while IFS= read -r version; do
-      [[ -n "$version" ]] || continue
-      if [[ "$version" == "$CURRENT_SCHEMA" ]]; then target_seen=1; break; fi
-      [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { rg_update_die "unsafe migration identifier during rollback"; return 1; }
-      down_file="$migrations_dir/${version}.down.sql"
-      [[ -f "$down_file" && ! -L "$down_file" ]] || { rg_update_die "missing down migration for $version"; return 1; }
-      log "database rollback migration=${version}"
-      bash "$DOWN_RUNNER" --run-down-migration "$DB_URL" "$down_file" "$version" || { rg_update_die "down migration failed for $version"; return 1; }
-    done < <(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC")
-    ((target_seen == 1)) || { rg_update_die "backup schema is not in the migration history"; return 1; }
-  fi
-  rg_update_restore_database "$BACKUP_DIR" "$DB_URL" >/dev/null || { rg_update_die "pg_restore of the backup failed"; return 1; }
+  rg_update_downgrade_schema "$DB_URL" "$CURRENT_SCHEMA" "$migrations_dir" \
+    bash "$DOWN_RUNNER" --run-down-migration || return 1
+  rg_update_restore_database "$BACKUP_DIR" "$DB_URL" >/dev/null || return 1
   log "database rollback restored backup schema=${CURRENT_SCHEMA}"
 }
 

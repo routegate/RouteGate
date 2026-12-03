@@ -197,20 +197,30 @@ RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err !
 		t.Fatal(err)
 	}
 
-	rows, err := pool.Query(ctx, `SELECT version FROM public.schema_migrations
-WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
+	const deployScript = "../../../scripts/deploy-production-like-bundle.sh"
+	downgrade := func(dir string) ([]byte, error) {
+		return exec.CommandContext(ctx, "bash", "-e", "-c",
+			`source "$1"; rg_update_downgrade_schema "$2" "$3" "$4" bash "$5" --run-down-migration`,
+			"routegate-test", "../../../scripts/routegate-update-core.sh",
+			databaseURL, releaseVersion, dir, deployScript).CombinedOutput()
+	}
+	incomplete := t.TempDir()
+	newest := "000170_credential_removal_dispatch_stages.down.sql"
+	sql, err := os.ReadFile(filepath.Join(migrations, newest))
 	if err != nil {
 		t.Fatal(err)
 	}
-	applied, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(applied) != 15 {
-		t.Fatal("expected exactly the applied 156–170 migrations", len(applied), err)
+	if err := os.WriteFile(filepath.Join(incomplete, newest), sql, 0600); err != nil {
+		t.Fatal(err)
 	}
-	const deployScript = "../../../scripts/deploy-production-like-bundle.sh"
-	for _, version := range applied {
-		if err := runProductionLikeDownMigration(ctx, deployScript, databaseURL, migrations, version); err != nil {
-			t.Fatal(err)
-		}
+	if out, err := downgrade(incomplete); err == nil || !strings.Contains(string(out), "missing safe down migration") {
+		t.Fatalf("incomplete rollback range was not refused: %v\n%s", err, out)
+	}
+	if got, err := versions.AppliedSchemaVersion(ctx); err != nil || got != strings.TrimSuffix(newest, ".down.sql") {
+		t.Fatalf("incomplete rollback changed the schema: %q: %v", got, err)
+	}
+	if out, err := downgrade(migrations); err != nil {
+		t.Fatalf("downgrade published PostgreSQL schema: %v\n%s", err, out)
 	}
 	if got, err := versions.AppliedSchemaVersion(ctx); err != nil || got != releaseVersion {
 		t.Fatalf("downgraded version = %q, want %q: %v", got, releaseVersion, err)

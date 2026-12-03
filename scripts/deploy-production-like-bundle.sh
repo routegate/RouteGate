@@ -791,99 +791,16 @@ capture_manager_failure_diagnostics() {
 }
 
 rollback_database_to_backup() {
-  local backup_dir=$1
-  local db_url=$2
-  local target_schema current_schema migrations_dir version down_file
-  local target_seen=0
-  local restore_rc=0
-
-  RG_UPDATE_DB_RESTORE_RC=0
-
+  local backup_dir=$1 db_url=$2 target_schema migrations_dir
   [[ -n "$db_url" && -s "$backup_dir/routegate.pgdump" ]] || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    printf '[production-like] WARNING: database restore requested but database backup is unavailable\n' >&2
+    rg_update_die "database rollback requires a database URL and snapshot"
     return 1
   }
-
-  target_schema=$(sed -n 's/^DATABASE_SCHEMA=//p' "$backup_dir/backup.meta" | head -n 1)
-  [[ "$target_schema" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    printf '[production-like] WARNING: backup database schema metadata is missing or invalid\n' >&2
-    return 1
-  }
-
-  migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    return 1
-  }
-
-  current_schema=$(psql "$db_url" -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    return 1
-  }
-
-  if [[ "$current_schema" != "$target_schema" ]]; then
-    log "database rollback schema current=${current_schema:-missing} target=${target_schema}"
-    while IFS= read -r version; do
-      [[ -n "$version" ]] || continue
-      if [[ "$version" == "$target_schema" ]]; then
-        target_seen=1
-        break
-      fi
-      [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
-        RG_UPDATE_DB_RESTORE_RC=1
-        printf '[production-like] WARNING: unsafe migration identifier during rollback\n' >&2
-        return 1
-      }
-      down_file="$migrations_dir/${version}.down.sql"
-      [[ -f "$down_file" && ! -L "$down_file" ]] || {
-        RG_UPDATE_DB_RESTORE_RC=1
-        printf '[production-like] WARNING: missing safe down migration for %s; database rollback stopped\n' "$version" >&2
-        return 1
-      }
-
-      log "database rollback migration=${version}"
-      if ! run_atomic_down_migration "$db_url" "$down_file" "$version"; then
-        RG_UPDATE_DB_RESTORE_RC=1
-        printf '[production-like] WARNING: atomic down migration failed for %s; database rollback stopped\n' "$version" >&2
-        return 1
-      fi
-    done < <(psql "$db_url" -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC")
-
-    if ((target_seen == 0)); then
-      RG_UPDATE_DB_RESTORE_RC=1
-      printf '[production-like] WARNING: backup schema %s is not present in current migration history\n' "$target_schema" >&2
-      return 1
-    fi
-
-    current_schema=$(psql "$db_url" -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || {
-      RG_UPDATE_DB_RESTORE_RC=1
-      return 1
-    }
-    [[ "$current_schema" == "$target_schema" ]] || {
-      RG_UPDATE_DB_RESTORE_RC=1
-      printf '[production-like] WARNING: database down-migration stopped at %s instead of %s\n' "${current_schema:-missing}" "$target_schema" >&2
-      return 1
-    }
-  fi
-
-  pg_restore \
-    --clean \
-    --if-exists \
-    --no-owner \
-    --no-privileges \
-    --exit-on-error \
-    --dbname="$db_url" \
-    "$backup_dir/routegate.pgdump" >/dev/null || restore_rc=$?
-
-  RG_UPDATE_DB_RESTORE_RC=$restore_rc
-  if ((restore_rc != 0)); then
-    printf '[production-like] WARNING: database restore failed after schema rollback (exit %d)\n' "$restore_rc" >&2
-    return "$restore_rc"
-  fi
-
+  target_schema=$(sed -n 's/^DATABASE_SCHEMA=//p' "$backup_dir/backup.meta" | head -n 1) || return 1
+  migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
+  rg_update_downgrade_schema "$db_url" "$target_schema" "$migrations_dir" run_atomic_down_migration || return 1
+  rg_update_restore_database "$backup_dir" "$db_url" >/dev/null || return $?
   log "database rollback restored backup schema=${target_schema}"
-  return 0
 }
 
 cleanup() {

@@ -746,6 +746,54 @@ rg_update_wait_agent() {
   rg_update_die "agent did not become active within ${attempts}s"
 }
 
+# Check the entire rollback range before executing any down migration.
+# The remaining arguments form the command that applies one atomic down file.
+rg_update_downgrade_schema() {
+  local db_url=$1 target=$2 migrations_dir=$3
+  shift 3
+  local history version current target_seen=0
+  local -a pending=()
+  [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $# -gt 0 ]] || {
+    rg_update_die "invalid database rollback target or migration runner"
+    return 1
+  }
+  history=$(psql "$db_url" -X -v ON_ERROR_STOP=1 -qAtc \
+    "SELECT version FROM public.schema_migrations ORDER BY applied_at DESC, version DESC") || return 1
+  while IFS= read -r version; do
+    if [[ "$version" == "$target" ]]; then
+      target_seen=1
+      break
+    fi
+    [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+      rg_update_die "unsafe migration identifier during rollback"
+      return 1
+    }
+    [[ -f "$migrations_dir/$version.down.sql" && ! -L "$migrations_dir/$version.down.sql" ]] || {
+      rg_update_die "missing safe down migration for $version"
+      return 1
+    }
+    pending+=("$version")
+  done <<< "$history"
+  if ((target_seen == 0)); then
+    rg_update_die "backup schema is not in the migration history"
+    return 1
+  fi
+
+  for version in "${pending[@]}"; do
+    rg_update_log "database rollback migration=$version"
+    "$@" "$db_url" "$migrations_dir/$version.down.sql" "$version" || {
+      rg_update_die "down migration failed for $version"
+      return 1
+    }
+  done
+  current=$(psql "$db_url" -X -v ON_ERROR_STOP=1 -qAtc \
+    "SELECT version FROM public.schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || return 1
+  [[ "$current" == "$target" ]] || {
+    rg_update_die "database down-migration did not reach the backup schema"
+    return 1
+  }
+}
+
 # Restore the security boundary recorded in the same backup as Manager's mode.
 rg_update_restore_database() {
   local backup_dir=$1 db_url=$2 mode
