@@ -59,7 +59,9 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close(context.Background()) })
 		return conn
 	}
-	exec(admin, "CREATE ROLE "+pgx.Identifier{old}.Sanitize()+" NOLOGIN")
+	oldIdent := pgx.Identifier{old}.Sanitize()
+	exec(admin, "CREATE ROLE "+oldIdent+" LOGIN")
+	exec(otherAdmin, "CREATE ROLE "+oldIdent+" LOGIN")
 	runtimeIdent := pgx.Identifier{runtimeName}.Sanitize()
 	// This stand-in can connect under the same database and role names, but
 	// cannot hold a lock visible on the administrative cluster.
@@ -81,19 +83,20 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 	otherRuntime := connect(otherURL, runtimeName, database)
 	wrongDatabase := connect(primaryURL, runtimeName, "postgres")
 
-	target := credentialConversionTarget{
-		systemIdentifier: systemIdentifier,
-		databaseName:     database,
-		oldRoleName:      old,
-		runtimeRoleName:  runtimeName,
-	}
-	if err := admin.QueryRow(ctx, `SELECT
- (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()),
- (SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1),
- (SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$2)`, old, runtimeName).
-		Scan(&target.databaseOID, &target.oldRoleOID, &target.runtimeRoleOID); err != nil {
+	target, err := readCredentialConversionTarget(ctx, admin, old, runtimeName)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if target.systemIdentifier != systemIdentifier || target.databaseName != database ||
+		target.oldRoleName != old || target.runtimeRoleName != runtimeName {
+		t.Fatal("captured the wrong PostgreSQL target")
+	}
+	if err := verifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err == nil ||
+		!strings.Contains(err.Error(), "still allows login") {
+		t.Fatalf("captured a target but passed recovery before old login was fenced: %v", err)
+	}
+	exec(admin, "ALTER ROLE "+oldIdent+" NOLOGIN")
+
 	assertNoProbeLocks := func(connection *pgx.Conn) {
 		t.Helper()
 		var count int
@@ -122,7 +125,7 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 			want: "administrative connection is not on the pinned primary"},
 		{name: "wrong runtime role OID", admin: admin, runtime: runtime,
 			change: func(target *credentialConversionTarget) { target.runtimeRoleOID++ },
-			want:   "runtime backend is not on the pinned primary database"},
+			want:   "pinned role identity changed"},
 		{name: "wrong database OID", admin: admin, runtime: runtime,
 			change: func(target *credentialConversionTarget) { target.databaseOID++ },
 			want:   "connection is not on the pinned database"},
@@ -145,5 +148,12 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 		t.Fatalf("same target with unreadable migration journal accepted: %v", err)
 	}
 	assertNoProbeLocks(runtime)
-	t.Log("pinned runtime accepted; other cluster and wrong database rejected; runtime probe released")
+
+	exec(admin, "DROP ROLE "+oldIdent)
+	exec(admin, "CREATE ROLE "+oldIdent+" NOLOGIN")
+	if err := verifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err == nil ||
+		!strings.Contains(err.Error(), "pinned role identity changed") {
+		t.Fatalf("same-name replacement of the original old role accepted: %v", err)
+	}
+	t.Log("pinned runtime accepted; other cluster, wrong database and recreated role rejected; runtime probe released")
 }

@@ -8,9 +8,9 @@ import unittest
 from unittest import mock
 from scripts import rg140_pin_writer as writer
 
-PAYLOAD = (b'FORMAT_VERSION=1\nMODE=external\n' +
-           b'ENV_SHA256=' + b'a'*64 + b'\nUNIT_SHA256=' + b'b'*64 +
-           b'\nBINARY_SHA256=' + hashlib.sha256(b'fixture executable').hexdigest().encode() + b'\n')
+TARGET = writer.PostgreSQLTarget('7766111222333444', 16384, 'routegate', 16385, 'routegate', 16386, 'routegate_runtime')
+PIN = writer.RestorePin(b'a'*64, b'b'*64, hashlib.sha256(b'fixture executable').hexdigest().encode(), TARGET)
+PAYLOAD = PIN.encode()
 
 
 class PinWriterTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class PinWriterTests(unittest.TestCase):
         self.publish(self.fd, PAYLOAD)
         pin = self.directory / 'restore.pin'
         self.assertEqual(pin.read_bytes(), PAYLOAD)
-        self.assertEqual(writer.read_pending_pin(self.fd), PAYLOAD)
+        self.assertEqual(writer.read_pending_pin(self.fd), PIN)
         self.assertEqual(pin.stat().st_mode & 0o777, 0o600)
         self.assertEqual(pin.stat().st_nlink, 1)
         self.assertEqual(pin.stat().st_uid, 0)
@@ -89,7 +89,7 @@ class PinWriterTests(unittest.TestCase):
             writer.read_pending_pin(self.fd)
         (self.directory / 'pending.pin').rename(pin)
         self.directory.chmod(0o711)
-        self.assertEqual(writer.read_pending_pin(self.fd), PAYLOAD)
+        self.assertEqual(writer.read_pending_pin(self.fd), PIN)
         pending.chmod(0o711)
         with self.assertRaisesRegex(PermissionError, 'unsafe conversion directory'):
             writer.read_pending_pin(self.fd)
@@ -120,6 +120,84 @@ class PinWriterTests(unittest.TestCase):
                 pin.write_bytes(payload)
                 writer.read_pending_pin(self.fd)
         self.assertTrue((self.directory / writer.PENDING).is_dir())
+
+    def test_read_after_publisher_process_exits(self):
+        # Simulate process loss after syncing the final publication. Reopen
+        # the directory so the reader uses only durable state.
+        sync = os.fsync
+        calls = 0
+
+        def crash_after_commit(fd):
+            nonlocal calls
+            sync(fd)
+            calls += 1
+            if calls == 4:
+                os._exit(73)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with mock.patch.object(writer.os, 'fsync', side_effect=crash_after_commit):
+                    self.publish(self.fd, PAYLOAD)
+            finally:
+                os._exit(74)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 73)
+        reopened = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.assertEqual(writer.read_pending_pin(reopened), PIN)
+        finally:
+            os.close(reopened)
+        self.assertTrue((self.directory / writer.PENDING).is_dir())
+
+    def test_legacy_pending_record_cannot_supply_a_database_target(self):
+        legacy = PAYLOAD.split(b'PG_SYSTEM_IDENTIFIER=', 1)[0].replace(b'VERSION=2', b'VERSION=1')
+        with self.assertRaisesRegex(ValueError, 'lacks PostgreSQL target identity'):
+            self.publish(self.fd, legacy)
+        self.assertFalse(self.directory.exists())
+        self.publish(self.fd, PAYLOAD)
+        (self.directory / writer.PIN).write_bytes(legacy)
+        with self.assertRaisesRegex(ValueError, 'lacks PostgreSQL target identity'):
+            writer.read_pending_pin(self.fd)
+        self.assertTrue((self.directory / writer.PENDING).is_dir())
+
+    def test_target_fields_refuse_noncanonical_or_ambiguous_values(self):
+        for target in (
+            TARGET._replace(system_identifier='0'),
+            TARGET._replace(system_identifier='0922337203685477580'),
+            TARGET._replace(system_identifier='9223372036854775808'),
+            TARGET._replace(system_identifier='1\nPG_OLD_ROLE_OID=9'),
+            TARGET._replace(database_oid=0),
+            TARGET._replace(database_oid=2**32),
+            TARGET._replace(database_name='a'*64),
+            TARGET._replace(database_name='a\0b'),
+            TARGET._replace(runtime_role_oid=TARGET.old_role_oid),
+            TARGET._replace(runtime_role_name=TARGET.old_role_name),
+        ):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                PIN._replace(target=target).encode()
+        for payload in (
+            PAYLOAD.replace(b'PG_DATABASE_OID=16384\n', b''),
+            PAYLOAD + b'PG_DATABASE_OID=1\n',
+            PAYLOAD.replace(b'PG_DATABASE_NAME_HEX=726f75746567617465', b'PG_DATABASE_NAME_HEX=ff'),
+            PAYLOAD.replace(b'PG_DATABASE_NAME_HEX=726f75746567617465', b'PG_DATABASE_NAME_HEX=726F75746567617465'),
+        ):
+            with self.assertRaises(ValueError):
+                self.publish(self.fd, payload)
+            self.assertFalse(self.directory.exists())
+
+    def test_target_round_trip_preserves_long_and_quoted_names(self):
+        record = PIN._replace(target=TARGET._replace(
+            system_identifier='-9223372036854775808',
+            database_oid=2**32 - 1,
+            database_name='db\né' + 'x'*58,
+            old_role_name='a'*63,
+            runtime_role_name='b'*63,
+        ))
+        payload = record.encode()
+        self.assertGreater(len(payload), 512)
+        self.publish(self.fd, payload)
+        self.assertEqual(writer.read_pending_pin(self.fd), record)
 
     def test_pending_intent_precedes_pin_publication(self):
         real_fsync = os.fsync

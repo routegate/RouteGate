@@ -20,6 +20,35 @@ type credentialConversionTarget struct {
 	runtimeRoleOID   uint32
 }
 
+// readCredentialConversionTarget captures the identities for publication
+// through the independently trusted administrative connection. The caller
+// checks the intended database name and saves the result before cutover.
+func readCredentialConversionTarget(ctx context.Context, conn credentialConversionQuerier, oldName, runtimeName string) (credentialConversionTarget, error) {
+	if oldName == "" || runtimeName == "" || oldName == runtimeName {
+		return credentialConversionTarget{}, errors.New("credential conversion requires distinct named roles")
+	}
+	target := credentialConversionTarget{oldRoleName: oldName, runtimeRoleName: runtimeName}
+	var primary, independentAdmin bool
+	err := conn.QueryRow(ctx, `SELECT
+ (SELECT system_identifier::text FROM pg_catalog.pg_control_system()),
+ NOT pg_catalog.pg_is_in_recovery(),
+ session_user=current_user AND session_user NOT IN (old_role.rolname, runtime_role.rolname),
+ d.oid, d.datname, old_role.oid, runtime_role.oid
+ FROM pg_catalog.pg_database d
+ JOIN pg_catalog.pg_roles old_role ON old_role.rolname=$1
+ JOIN pg_catalog.pg_roles runtime_role ON runtime_role.rolname=$2
+ WHERE d.datname=current_database()`, oldName, runtimeName).
+		Scan(&target.systemIdentifier, &primary, &independentAdmin, &target.databaseOID,
+			&target.databaseName, &target.oldRoleOID, &target.runtimeRoleOID)
+	if err != nil {
+		return credentialConversionTarget{}, fmt.Errorf("inspect credential conversion target: %w", err)
+	}
+	if !primary || !independentAdmin {
+		return credentialConversionTarget{}, errors.New("credential conversion requires a primary with an independent administrative login")
+	}
+	return target, nil
+}
+
 // verifyCredentialConversionDatabase checks a trusted target and the two
 // dedicated connections used for recovery. It checks the old-role fence and
 // runs ordinary runtime admission on the same connection whose identity was
@@ -42,17 +71,17 @@ func verifyCredentialConversionDatabase(ctx context.Context, admin, runtime *pgx
 	}
 	defer administrative.Rollback(ctx)
 
-	var correctPrimary, independentAdmin bool
-	err = administrative.QueryRow(ctx, `SELECT
- (SELECT system_identifier::text FROM pg_catalog.pg_control_system())=$1
-     AND NOT pg_catalog.pg_is_in_recovery(),
- session_user=current_user AND session_user NOT IN ($2, $3)`,
-		target.systemIdentifier, target.oldRoleName, target.runtimeRoleName).Scan(&correctPrimary, &independentAdmin)
+	current, err := readCredentialConversionTarget(ctx, administrative, target.oldRoleName, target.runtimeRoleName)
 	if err != nil {
-		return fmt.Errorf("inspect credential conversion primary: %w", err)
+		return err
 	}
-	if !correctPrimary || !independentAdmin {
-		return errors.New("credential conversion administrative connection is not on the pinned primary with an independent login")
+	switch {
+	case current.systemIdentifier != target.systemIdentifier:
+		return errors.New("credential conversion administrative connection is not on the pinned primary")
+	case current.databaseName != target.databaseName || current.databaseOID != target.databaseOID:
+		return errors.New("credential conversion connection is not on the pinned database")
+	case current.oldRoleOID != target.oldRoleOID || current.runtimeRoleOID != target.runtimeRoleOID:
+		return errors.New("credential conversion pinned role identity changed")
 	}
 	if err := inspectCredentialConversionFence(ctx, administrative, target.oldRoleOID, target.oldRoleName, target.databaseOID, target.databaseName); err != nil {
 		return err

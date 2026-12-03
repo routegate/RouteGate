@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from scripts import rg140_pin_writer as writer
+from scripts.test_pin_writer import TARGET
 
 
 class PendingInstallationTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class PendingInstallationTests(unittest.TestCase):
         parent.mkdir(parents=True)
         self.pending = parent / writer.DIRECTORY / writer.PENDING
         self.files = {}
-        pin = b'FORMAT_VERSION=1\nMODE=external\n'
+        digests = []
         for key, path, mode, value in (
             ('ENV', writer.MANAGER_ENV, 0o600, b'ROUTEGATE_DATABASE_MIGRATION_MODE="external"\n'),
             ('UNIT', writer.MANAGER_UNIT, 0o644, b'fixture unit'),
@@ -31,7 +32,8 @@ class PendingInstallationTests(unittest.TestCase):
             target.write_bytes(value)
             target.chmod(mode)
             self.files[key] = target
-            pin += f'{key}_SHA256={hashlib.sha256(value).hexdigest()}\n'.encode()
+            digests.append(hashlib.sha256(value).hexdigest().encode())
+        pin = writer.RestorePin(*digests, TARGET).encode()
         self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, self.fd)
         parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -49,10 +51,10 @@ class PendingInstallationTests(unittest.TestCase):
         self.addCleanup(inspector.stop)
 
     def test_matching_installation_preserves_pending_state(self):
-        writer.verify_pending_installation(self.fd)
+        self.assertEqual(writer.verify_pending_installation(self.fd), TARGET)
         self.inspect.assert_called_once_with('routegate-manager.service')
         self.pending.parent.chmod(0o711)
-        writer.verify_pending_installation(self.fd)
+        self.assertEqual(writer.verify_pending_installation(self.fd), TARGET)
         self.assertTrue(self.pending.is_dir())
 
     def test_each_changed_file_blocks_before_systemd(self):

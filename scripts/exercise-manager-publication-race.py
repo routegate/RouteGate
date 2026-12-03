@@ -19,9 +19,9 @@ def exercise(root, manager_command, enter_service=None):
     parent = root / 'var/lib'
     latch = parent / writer.DIRECTORY
     pristine = hashlib.sha256(binary.read_bytes()).digest()
-    payload = (b'FORMAT_VERSION=1\nMODE=external\nENV_SHA256=' + b'a' * 64 +
-               b'\nUNIT_SHA256=' + b'b' * 64 + b'\nBINARY_SHA256=' +
-               pristine.hex().encode() + b'\n')
+    target = writer.PostgreSQLTarget('7766111222333444', 16384, 'routegate', 16385,
+                                     'routegate', 16386, 'routegate_runtime')
+    payload = writer.RestorePin(b'a'*64, b'b'*64, pristine.hex().encode(), target).encode()
 
     def publish():
         fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)

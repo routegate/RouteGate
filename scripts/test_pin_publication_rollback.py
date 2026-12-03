@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 from scripts import rg140_pin_writer as writer
+from scripts.test_pin_writer import TARGET
 
 ROOT = pathlib.Path(__file__).resolve().parent
 
@@ -25,9 +26,9 @@ class PinPublicationRollbackTests(unittest.TestCase):
             binary = root / 'manager'
             binary.write_bytes(b'fixture executable')
             binary.chmod(0o755)
-            payload = (b'FORMAT_VERSION=1\nMODE=external\nENV_SHA256=' + b'a' * 64 +
-                       b'\nUNIT_SHA256=' + b'b' * 64 + b'\nBINARY_SHA256=' +
-                       hashlib.sha256(binary.read_bytes()).hexdigest().encode() + b'\n')
+            payload = writer.RestorePin(
+                b'a'*64, b'b'*64, hashlib.sha256(binary.read_bytes()).hexdigest().encode(), TARGET,
+            ).encode()
             fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
             real_fsync = os.fsync
             sync_calls = 0
@@ -82,17 +83,18 @@ class PinPublicationRollbackTests(unittest.TestCase):
                         parent = host / 'var/lib'
                         parent.mkdir(parents=True)
                         backup.mkdir()
-                        payload = b'FORMAT_VERSION=1\nMODE=external\n'
-                        for key, path, name, content in (
-                            ('ENV', 'etc/routegate/manager.env', 'manager.env', b'ROUTEGATE_DATABASE_MIGRATION_MODE=external\n'),
-                            ('UNIT', 'etc/systemd/system/routegate-manager.service', 'routegate-manager.service', b'fixture unit'),
-                            ('BINARY', 'usr/local/bin/routegate-manager', 'routegate-manager', b'fixture binary'),
+                        digests = []
+                        for path, name, content in (
+                            ('etc/routegate/manager.env', 'manager.env', b'ROUTEGATE_DATABASE_MIGRATION_MODE=external\n'),
+                            ('etc/systemd/system/routegate-manager.service', 'routegate-manager.service', b'fixture unit'),
+                            ('usr/local/bin/routegate-manager', 'routegate-manager', b'fixture binary'),
                         ):
                             target = host / path
                             target.parent.mkdir(parents=True, exist_ok=True)
                             target.write_bytes(content)
                             (backup / name).write_bytes(content)
-                            payload += f'{key}_SHA256={hashlib.sha256(content).hexdigest()}\n'.encode()
+                            digests.append(hashlib.sha256(content).hexdigest().encode())
+                        payload = writer.RestorePin(*digests, TARGET).encode()
                         binary = host / 'usr/local/bin/routegate-manager'
                         binary.chmod(0o755)
                         fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)

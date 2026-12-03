@@ -121,11 +121,26 @@ identical database and runtime role names. It also covers an incorrect
 database, an incorrect role OID and a missing runtime grant on the correct
 primary.
 
-This is a verifier for a future recovery coordinator. The caller must obtain
-the trusted identity before recovery, hold the shared host lock and exclude
-concurrent changes to administrative authority, routing and installed files.
-The verification does not add a production command or remove the pending
-marker.
+The PostgreSQL capture and verification share one catalog query. The recovery
+coordinator must capture the target on its independently trusted primary,
+check the intended database name and publish the record before changing old
+login admission. During recovery it must hold the shared host lock and
+exclude concurrent changes to administrative authority, routing and installed
+files.
+
+Version 2 of `restore.pin` binds the captured system identifier, database
+name and OID, and old and runtime role names and OIDs to the Manager file
+digests in one publication. It stores no connection credentials. PostgreSQL
+names use hexadecimal UTF-8 so quoted names do not create extra record lines.
+The writer and reader reject version 1 for pending recovery because it lacks
+target identity. The host check returns the target from the same record whose
+file digests it verified.
+
+A process-exit rehearsal reopens the pin after the final directory sync and
+recovers the original identity with `conversion.pending` intact. PostgreSQL
+tests capture the identities before NOLOGIN, verify after the fence, and reject
+an old role recreated under the same name. Production orchestration and marker
+removal still require a separate integration of these checks.
 
 ## Host lock consolidation — 3 December 2026
 
