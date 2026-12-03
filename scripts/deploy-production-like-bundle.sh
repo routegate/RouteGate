@@ -14,6 +14,7 @@ if [[ ${1:-} == "--run-down-migration" || ${1:-} == "--run-down-migration-inheri
     down_lock_mode=inherited
   fi
   rg_update_acquire_production_like_lock "$down_lock_mode"
+  rg_update_require_no_credential_conversion
   rg_update_run_atomic_down_migration "$2" "$3" "$4"
   exit $?
 fi
@@ -59,6 +60,7 @@ RG_UPDATE_LOG_PREFIX='[production-like]'
 source "$UPDATE_CORE"
 rg_update_require_root
 rg_update_acquire_production_like_lock "$deploy_lock_mode"
+rg_update_require_no_credential_conversion
 WORK_DIR=$(mktemp -d /tmp/routegate-production-like.XXXXXX)
 
 log() {

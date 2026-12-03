@@ -38,6 +38,10 @@ func New(cfg config.Config, logger *slog.Logger) *App {
 func (a *App) Start(ctx context.Context) error {
 	a.logger.Info("starting RouteGate Manager", "env", a.cfg.Env, "addr", a.cfg.HTTPAddr)
 
+	if err := checkStartupLatch("/var/lib/routegate-credential-mode"); err != nil {
+		return err
+	}
+
 	pool, err := db.Connect(ctx, a.cfg.DatabaseURL, a.logger)
 	if err != nil {
 		return err

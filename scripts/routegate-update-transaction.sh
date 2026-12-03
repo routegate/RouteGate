@@ -515,6 +515,9 @@ main() {
   ROLE=$(rg_update_resolve_role "$REQUESTED_ROLE") || exit 1
   require_role_commands "$ROLE" || exit 1
   log "resolved role=$ROLE arch=$TARGET_ARCH"
+  if rg_update_role_has_management "$ROLE"; then
+    rg_update_require_no_credential_conversion
+  fi
 
   STAGE=toolchain_preflight
   validate_trusted_toolchain_security

@@ -31,6 +31,7 @@ source "$ROLE_LIB"
 PUBLIC_URL=${ROUTEGATE_PUBLIC_URL_OVERRIDE:-https://us.routegate.org}
 rg_update_require_root
 rg_update_acquire_production_like_lock direct
+rg_update_require_no_credential_conversion
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/routegate-manager-update.XXXXXX")
 STAGE=initializing
 DB_URL=""

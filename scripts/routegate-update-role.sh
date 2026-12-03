@@ -436,6 +436,7 @@ rg_update_restore_management_backup() {
   local backup_dir=$1 db_url=$2 restore_database=${3:-0} prior_db_restore_rc=${4:-0} target_schema=${5:-}
   local manager_bin migrations_dir frontend_dir manager_unit manager_env
   local migrations_parent frontend_parent restore_rc=0 rollback_rc=0
+  rg_update_require_no_credential_conversion || return 1
 
   rg_update_require_role_backup "$backup_dir" management || return 1
   for required in routegate-manager routegate-manager.service manager.env manager-migrations.tar.gz frontend.tar.gz; do

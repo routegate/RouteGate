@@ -526,9 +526,21 @@ rg_update_read_environment_value() {
   printf '%s\n' "$value"
 }
 
+# Ordinary maintenance cannot interpret conversion state or a legacy pin.
+# Leave recovery to the credential conversion workflow.
+rg_update_require_no_credential_conversion() {
+  local directory
+  directory=$(rg_update_path /var/lib/routegate-credential-mode) || return 1
+  if [[ -e "$directory" || -L "$directory" ]]; then
+    rg_update_die "credential conversion state requires recovery; ordinary update or restore withheld"
+    return 1
+  fi
+}
+
 # An ordinary rollback must not cross a database credential cutover.
 rg_update_check_manager_restore_mode() {
   local backup_dir=$1 current_env current_mode backup_mode
+  rg_update_require_no_credential_conversion || return 1
   current_env=$(rg_update_path /etc/routegate/manager.env) || return 1
   current_mode=$(rg_update_read_environment_value "$current_env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
   backup_mode=$(rg_update_read_environment_value "$backup_dir/manager.env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
@@ -868,6 +880,7 @@ rg_update_downgrade_schema() {
   shift 3
   local history version current target_seen=0
   local -a pending=()
+  rg_update_require_no_credential_conversion || return 1
   [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $# -gt 0 ]] || {
     rg_update_die "invalid database rollback target or migration runner"
     return 1
@@ -912,6 +925,7 @@ rg_update_downgrade_schema() {
 rg_update_restore_database() {
   local backup_dir=$1 db_url=$2 target_schema=${3:-} mode migrations_dir
   local -a options=(--single-transaction --clean --if-exists)
+  rg_update_require_no_credential_conversion || return 1
   mode=$(rg_update_read_environment_value "$backup_dir/manager.env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
   case "$mode" in
     startup) options+=(--no-owner --no-privileges) ;;
@@ -934,6 +948,7 @@ rg_update_restore_backup() {
   local manager_bin agent_bin migrations_dir frontend_dir manager_unit agent_unit manager_env
   local migrations_parent frontend_parent
   local restore_rc=0 rollback_rc=0
+  rg_update_require_no_credential_conversion || return 1
 
   [[ -d "$backup_dir" && ! -L "$backup_dir" ]] || {
     rg_update_die "backup directory is missing or unsafe: $backup_dir"

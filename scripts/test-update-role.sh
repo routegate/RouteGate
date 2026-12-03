@@ -328,6 +328,28 @@ test_management_round_trip() {
   assert_file_content "$root/var/www/routegate/index.html" frontend-new
   [[ ! -e "$root/usr/local/bin/routegate-agent" ]] || fail "Management update created an Agent binary"
 
+  (
+    local latch="$root/var/lib/routegate-credential-mode"
+    mkdir -p "$latch"
+    systemctl() { fail "credential conversion guard reached systemctl"; }
+    pg_restore() { fail "credential conversion guard reached pg_restore"; }
+    for state in partial pending pin-only symlink; do
+      case "$state" in
+        pending) ln -s missing "$latch/conversion.pending" ;;
+        pin-only) rm "$latch/conversion.pending"; touch "$latch/restore.pin" ;;
+        symlink) rm -r "$latch"; ln -s missing "$latch" ;;
+      esac
+      if rg_update_restore_role_backup management "$backup" "$db_url" 1 >/dev/null 2>&1; then
+        fail "Management rollback accepted credential conversion state: $state"
+      fi
+      if rg_update_restore_database "$backup" "$db_url" >/dev/null 2>&1; then
+        fail "database restore accepted credential conversion state: $state"
+      fi
+      assert_file_content "$root/usr/local/bin/routegate-manager" manager-new
+    done
+    rm "$latch"
+  )
+
   export RG_TEST_SYSTEMCTL_FAIL_ACTION=stop
   if rg_update_restore_role_backup management "$backup" "$db_url" 1 >/dev/null 2>&1; then
     fail "Management restore continued after stop failure"

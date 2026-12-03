@@ -155,7 +155,8 @@ jobs:
           candidate_dir=$(mktemp -d)
           trap 'rm -f -- "$release_bundle" "$RUNNER_TEMP/rg140-rollback-sing-box"; rm -rf -- "$candidate_dir"' EXIT
           mkdir "$candidate_dir/bin"
-          go build -o "$candidate_dir/bin/routegate-manager" ./cmd/routegate-manager
+          CGO_ENABLED=0 go build -o "$candidate_dir/bin/routegate-manager" ./cmd/routegate-manager
+          sudo bash ../scripts/test-manager-startup-latch.sh "$candidate_dir/bin/routegate-manager"
           go build -o "$candidate_dir/bin/routegate-migrate" ./cmd/routegate-migrate
           (cd ../agent && go build -o "$candidate_dir/bin/routegate-agent" ./cmd/routegate-agent)
           export ROUTEGATE_TEST_ROLLBACK_CANDIDATE="$candidate_dir"

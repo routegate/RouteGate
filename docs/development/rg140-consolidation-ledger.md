@@ -33,6 +33,14 @@ The PRs form a dependency chain. #642 feeds #643, #648 feeds #649, and #653 feed
 
 The CI rehearsal uses a separate disposable PostgreSQL 16 container with prepared transactions enabled. The checks have no installer or Manager startup caller and make no changes to schema 170. Before enabling a legacy conversion, admission, session drain and catalog checks must be serialized under one host operation. Commit the login restriction before draining sessions, and preserve recovery state across process loss.
 
+## Startup and rollback during credential conversion — 3 December 2026
+
+Manager now checks the historical `/var/lib/routegate-credential-mode` path before opening PostgreSQL. A pending entry, a partial or unreadable directory, and invalid file types withhold startup. An absent directory keeps the normal startup path. A traversable legacy directory containing a regular pin and no pending entry can still reach the existing database admission checks.
+
+Ordinary administrative update, down-migration and restore paths refuse to proceed when the conversion directory exists. This includes a pin-only directory because the consolidated updater does not verify the historical pin. CI runs the actual Manager as an unprivileged user in a disposable chroot and checks that refused states stop before database initialization. The shell rollback fixtures exercise pending, partial, pin-only and symbolic-link states without reaching systemd or PostgreSQL.
+
+This adapts the startup gate from #677 and the pending-state refusal from #664. Pin publication, recovery after an interrupted conversion and protection for old Manager binaries remain to be integrated. The host latch is a startup observation; production conversion still needs the database session and authority controls above.
+
 ## Host lock consolidation — 3 December 2026
 
 The install, update, recovery, Manager publication, production-like rollback cycle, and Agent repair entry points now serialize on `/run/lock/routegate-update.lock`. Installer and recovery keep their existing operation locks for compatibility with older tools and take them after the shared lock. The rollback cycle keeps its outer workflow lock and holds the shared lock across both deploys and all validations. Nested deploy and down-migration commands use the same inherited descriptor and reject a missing or mismatched descriptor.
