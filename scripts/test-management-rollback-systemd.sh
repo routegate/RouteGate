@@ -39,7 +39,7 @@ source "$script_dir/routegate-update-core.sh"
 # shellcheck source=scripts/routegate-update-role.sh
 source "$script_dir/routegate-update-role.sh"
 export RG_UPDATE_LOCK_FILE="$fixture/host-update.lock"
-rg_update_acquire_production_like_lock
+rg_update_acquire_production_like_lock direct
 
 root=$RG_UPDATE_ROOT
 backup="$fixture/backup"
