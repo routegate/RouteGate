@@ -205,6 +205,18 @@ WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
 	restore := exec.CommandContext(ctx, "bash", "-e", "-c",
 		`source "$1"; rg_update_restore_database "$2" "$3"`, "routegate-test",
 		"../../../scripts/routegate-update-core.sh", backupDir, databaseURL)
+	if os.Getenv("ROUTEGATE_TEST_SYSTEMD_ROLLBACK") == "1" {
+		if os.Getenv("GITHUB_ACTIONS") != "true" {
+			t.Fatal("systemd rollback rehearsal requires a disposable GitHub runner")
+		}
+		pgRestore, err := exec.LookPath("pg_restore")
+		if err != nil {
+			t.Fatal("locate matching PostgreSQL restore client", err)
+		}
+		restore = exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
+			"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
+			filepath.Join(backupDir, "routegate.pgdump"), databaseURL)
+	}
 	if out, err := restore.CombinedOutput(); err != nil {
 		t.Fatalf("restore published PostgreSQL snapshot: %v\n%s", err, out)
 	}
