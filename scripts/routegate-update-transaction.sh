@@ -495,6 +495,19 @@ require_role_commands() {
   fi
 }
 
+allocate_backup_path() {
+  local prefix suffix=0 timestamp
+  timestamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
+  prefix="${BACKUP_ROOT%/}/update-${ROLE}-${EXPECTED_COMMIT}-$timestamp"
+  BACKUP_DIR=$prefix
+  # A reapply can begin in the same second. The host lock serializes callers,
+  # so a suffix preserves both backups without waiting for the clock.
+  while [[ -e "$BACKUP_DIR" || -L "$BACKUP_DIR" ]]; do
+    suffix=$((suffix + 1))
+    BACKUP_DIR="$prefix.$suffix"
+  done
+}
+
 main() {
   if [[ "$OPERATION" == "--help" || "$OPERATION" == "-h" || -z "$OPERATION" ]]; then
     usage
@@ -542,7 +555,7 @@ main() {
   fi
 
   STAGE=backup
-  BACKUP_DIR="${BACKUP_ROOT%/}/update-${ROLE}-${EXPECTED_COMMIT}-$(date -u +%Y%m%dT%H%M%SZ)"
+  allocate_backup_path
   rg_update_create_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL"
   if rg_update_role_has_management "$ROLE"; then
     [[ $(rg_update_read_database_schema "$DB_URL") == "$DB_BASELINE_SCHEMA" ]] ||

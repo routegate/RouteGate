@@ -211,7 +211,10 @@ nodes leave this Manager command outside their update scope.
 An existing updater applies a bundle before promoting its replacement
 scripts. The first update from a toolchain that predates this change promotes
 the new updater. Reapplying the same verified bundle with the promoted
-updater delivers the command.
+updater delivers the command. The compatibility test runs the updater from
+`69e6796c` for the first apply and its installed replacement for the second.
+When both applies start in the same second, the newer updater gives the
+second backup a numeric suffix and preserves the first snapshot.
 
 The updater checks the optional file during bundle verification, and checks
 the Manager tool backup before restoring PostgreSQL. New tool files are

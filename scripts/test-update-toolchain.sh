@@ -92,7 +92,8 @@ make_transaction_bundle() {
   local output=$1
   local label=$2
   local verified_mode=${3:-valid}
-  local stage="$TMP_DIR/stage-${label}-${verified_mode}"
+  local use_current_toolchain=${4:-0}
+  local stage="$TMP_DIR/stage-${label}-${verified_mode}" file
 
   mkdir -p \
     "$stage/bin" \
@@ -112,6 +113,11 @@ make_transaction_bundle() {
   printf '[Unit]\nDescription=Maintenance socket %s\n' "$label" >"$stage/systemd/routegate-maintenance-dispatch.socket"
   printf '[Unit]\nDescription=Maintenance service %s\n' "$label" >"$stage/systemd/routegate-maintenance-dispatch@.service"
   make_toolchain_candidate "$stage" "$label" "$verified_mode"
+  if [[ "$use_current_toolchain" == 1 ]]; then
+    while IFS= read -r file; do
+      cp -- "$ROOT_DIR/scripts/$file" "$stage/tools/$file"
+    done < <(rg_update_toolchain_files)
+  fi
   cat >"$stage/tools/routegate-maintenance-dispatch.py" <<EOF_MAINTENANCE_DISPATCH
 #!/usr/bin/env python3
 ROUTEGATE_MAINTENANCE_DISPATCH_FIXTURE = ${label@Q}
@@ -320,6 +326,7 @@ run_management_transaction() {
   local bundle=$2
   local backup_root=$3
   local stub_dir=$4
+  local transaction=${5:-"$ROOT_DIR/scripts/routegate-update-transaction.sh"}
   local sha
   sha=$(sha256sum "$bundle" | awk '{print $1}')
 
@@ -329,7 +336,7 @@ run_management_transaction() {
     RG_UPDATE_MANAGER_OWNER=root:root \
     RG_UPDATE_LOCK_FILE="$TMP_DIR/management-transaction.lock" \
     RG_UPDATE_BACKUP_ROOT="$backup_root" \
-    bash "$ROOT_DIR/scripts/routegate-update-transaction.sh" apply \
+    bash "$transaction" apply \
       --bundle "$bundle" \
       --sha256 "$sha" \
       --commit "$COMMIT" \
@@ -375,6 +382,56 @@ test_management_transaction_promotes_dispatch_units() {
   assert_file_contains "$root/etc/systemd/system/routegate-maintenance-dispatch.socket" 'management-new'
   assert_file_contains "$root/etc/systemd/system/routegate-maintenance-dispatch@.service" 'management-new'
   assert_file_contains "$root/usr/local/lib/routegate/update/routegate-maintenance-dispatch.py" 'management-new'
+}
+
+test_management_reapplies_bundle_after_updater_upgrade() {
+  local root="$TMP_DIR/bridge-root"
+  local legacy="$TMP_DIR/bridge-legacy"
+  local bundle="$TMP_DIR/bridge.tar.gz"
+  local backups="$TMP_DIR/bridge-backups"
+  local stubs="$TMP_DIR/bridge-stubs"
+  local tool_dir="$root/usr/local/lib/routegate/update"
+  local recovery="$root/usr/local/sbin/routegate-credential-recovery"
+  local snapshot="$backups/update-management-$COMMIT-20261203T120000Z"
+  local file
+  local legacy_commit=69e6796c655bd8ec468357e0689c689a8b098ed2
+
+  populate_management_host "$root"
+  make_management_stubs "$stubs"
+  make_transaction_bundle "$bundle" bridge valid 1
+  mkdir -p "$legacy/tools"
+  while IFS= read -r file; do
+    git -C "$ROOT_DIR" show "$legacy_commit:scripts/$file" >"$legacy/tools/$file"
+  done < <(rg_update_toolchain_files)
+  sudo env RG_UPDATE_ROOT="$root" bash -c '
+    source "$1"
+    rg_update_apply_toolchain "$2"
+    rg_update_validate_toolchain
+  ' _ "$ROOT_DIR/scripts/routegate-update-core.sh" "$legacy" >/dev/null
+  cmp -s "$legacy/tools/routegate-update-core.sh" "$tool_dir/routegate-update-core.sh"
+
+  # Force both applies into the same logical second to test backup isolation.
+  cat >"$stubs/date" <<'EOF_DATE'
+#!/usr/bin/env bash
+if [[ $# == 2 && $1 == -u && $2 == '+%Y%m%dT%H%M%SZ' ]]; then
+  printf '20261203T120000Z\n'
+else
+  exec /usr/bin/date "$@"
+fi
+EOF_DATE
+  chmod 0755 "$stubs/date"
+
+  run_management_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
+  [[ ! -e "$recovery" && ! -L "$recovery" ]] || fail "pre-feature updater unexpectedly delivered the recovery command"
+  cmp -s "$ROOT_DIR/scripts/routegate-update-core.sh" "$tool_dir/routegate-update-core.sh"
+  assert_file_contains "$snapshot/routegate-manager" 'manager-old'
+
+  run_management_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
+  [[ -x "$recovery" ]] || fail "promoted updater did not deliver the recovery command"
+  assert_file_contains "$recovery" 'credential-recovery-bridge'
+  assert_file_contains "$snapshot/routegate-manager" 'manager-old'
+  assert_file_contains "$snapshot.1/routegate-manager" 'manager-bridge'
+  assert_file_contains "$snapshot.1/credential-recovery.state" absent
 }
 
 test_management_transaction_restores_dispatch_units_on_toolchain_validation_failure() {
@@ -491,6 +548,7 @@ test_partial_and_unexpected_state_fail_closed
 test_missing_candidate_component_fails
 test_transaction_promotes_toolchain_after_vpn_health
 test_management_transaction_promotes_dispatch_units
+test_management_reapplies_bundle_after_updater_upgrade
 test_management_transaction_restores_dispatch_units_on_toolchain_validation_failure
 test_management_transaction_restores_legacy_update_only_boundary
 test_transaction_rolls_back_platform_and_absent_toolchain_on_validation_failure
