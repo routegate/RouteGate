@@ -28,6 +28,12 @@ The install, update, recovery, Manager publication, production-like rollback cyc
 
 The lock tests use real `flock` and disposable paths. They check contention before host mutation, compatibility with the legacy locks, inherited lifetime after parent exit, the nested database boundary and both success and failure boundaries of the rollback cycle. This covers the compatible locking changes from #665–#668 and #674–#675. The conversion pin and remaining maintenance entry points still require their own review.
 
+## Production-like maintenance lock coverage — 3 December 2026
+
+The direct service operations now acquire the shared host lock before checking or changing the host: Manager-only start, sing-box/WireGuard/Hysteria2/MTProto restarts and MTProto port reconciliation. They retain it through readiness checks and config recovery. Control-plane restart and certificate renewal delegate to the installed recovery tool and use its lock. Read-only validation can still run inside an update or rollback cycle.
+
+The frontend and bootstrap publication workflows also take the shared host lock after their existing workflow lock because they write into the same web root used by platform updates. The isolated tests exercise contention for all six direct mutating operations and verify that a Manager start and its readiness probe both hold the lock. This covers #676 in the consolidated tree.
+
 ## Release rollback acceptance — 3 December 2026
 
 [CI 3176](https://github.com/routegate/RouteGate/actions/runs/47037205264), [Workspace 1171](https://github.com/routegate/RouteGate/actions/runs/47037205306) and [Documentation 305](https://github.com/routegate/RouteGate/actions/runs/47037205229) passed on `0397d54e`. The published-schema rehearsal upgraded 104 → 155 → 170 and downgraded to 155. Management and Hybrid held services stopped after a failed PostgreSQL restore. On successful restore, systemd ran the published v0.2.0-rc.2 Manager and Agent, Manager passed HTTP readiness and the restored database recorded the Agent heartbeat. Candidate processes in these rollback fixtures were stand-ins.

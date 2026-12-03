@@ -497,7 +497,7 @@ jobs:
             set +e
             if ((copied == 1)); then
               "${SSH[@]}" "$ROUTEGATE_USER@$ROUTEGATE_HOST" \
-                "sudo flock -w 600 /run/lock/routegate-production-like.lock python3 '${remote_files[0]}' '$MANAGER_COMMIT' '${remote_files[1]}' '${remote_files[2]}' '${remote_files[3]}' '$BOOTSTRAP_CHECKSUMS_SHA'" >"$output_file" 2>&1
+                "sudo flock -w 600 /run/lock/routegate-production-like.lock flock -n /run/lock/routegate-update.lock python3 '${remote_files[0]}' '$MANAGER_COMMIT' '${remote_files[1]}' '${remote_files[2]}' '${remote_files[3]}' '$BOOTSTRAP_CHECKSUMS_SHA'" >"$output_file" 2>&1
               rc=$?
             else
               printf '[routegate-bootstrap] ERROR: could not copy publication files; nothing was changed\n' >"$output_file"
@@ -521,7 +521,7 @@ jobs:
             set +e
             if (( copied == 1 )); then
               "${SSH[@]}" "$ROUTEGATE_USER@$ROUTEGATE_HOST" \
-                "sudo -n flock -w 600 /run/lock/routegate-production-like.lock python3 '$remote_runner' '$FRONTEND_COMMIT' '$remote_bundle' '$FRONTEND_SHA'" >"$output_file" 2>&1
+                "sudo -n flock -w 600 /run/lock/routegate-production-like.lock flock -n /run/lock/routegate-update.lock python3 '$remote_runner' '$FRONTEND_COMMIT' '$remote_bundle' '$FRONTEND_SHA'" >"$output_file" 2>&1
               rc=$?
             else
               printf '[routegate-frontend] RESULT=failed stage=copy\n' >"$output_file"
