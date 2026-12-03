@@ -38,7 +38,8 @@ func New(cfg config.Config, logger *slog.Logger) *App {
 func (a *App) Start(ctx context.Context) error {
 	a.logger.Info("starting RouteGate Manager", "env", a.cfg.Env, "addr", a.cfg.HTTPAddr)
 
-	if err := checkStartupLatch("/var/lib/routegate-credential-mode"); err != nil {
+	migrationMode := strings.ToLower(strings.TrimSpace(a.cfg.DatabaseMigrationMode))
+	if err := checkStartupLatch("/var/lib/routegate-credential-mode", migrationMode == "external"); err != nil {
 		return err
 	}
 
@@ -49,39 +50,27 @@ func (a *App) Start(ctx context.Context) error {
 
 	a.pool = pool
 
-	migrationMode := strings.ToLower(strings.TrimSpace(a.cfg.DatabaseMigrationMode))
-	// Refuse startup DDL when the protected schema requires external migrations.
-	if err := db.CheckHeldDispatchStartup(ctx, pool, migrationMode == "external"); err != nil {
-		return err
+	if migrationMode != "external" {
+		// Refuse startup DDL when the protected schema requires external migrations.
+		if err := db.CheckHeldDispatchStartup(ctx, pool, false); err != nil {
+			return err
+		}
 	}
 
-	// Default startup mode preserves all existing legacy installations.
-	// The opt-in 'external' mode performs only a read-only migration-history
-	// check, so a least-privileged Manager cannot issue schema DDL.
 	switch migrationMode {
 	case "", "startup":
 		if err := db.Migrate(ctx, pool, "migrations", a.logger); err != nil {
 			return err
 		}
+		if err := db.CheckHeldDispatchRuntimeIsolation(ctx, pool); err != nil {
+			return err
+		}
 	case "external":
-		// Reuse the reviewed owner check from #647. Schema readiness alone
-		// must never accept an owner-capable runtime login.
-		if err := db.CheckExternalMigrationRuntimeRole(ctx, pool); err != nil {
-			return err
-		}
-		if err := db.RequireAppliedMigrations(ctx, pool, "migrations"); err != nil {
-			return err
-		}
-		if err := db.CheckRuntimeRequiredPrivileges(ctx, pool); err != nil {
+		if err := db.CheckExternalMigrationRuntime(ctx, pool, "migrations"); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("invalid RouteGate database migration mode")
-	}
-	// Do not serve HTTP or start workers if the future privileged issuance
-	// schema is owned by (or usable through) Manager's normal DB connection.
-	if err := db.CheckHeldDispatchRuntimeIsolation(ctx, pool); err != nil {
-		return err
 	}
 	a.backfillClientSettings(ctx, pool)
 	if err := updates.RecoverInterruptedJobs(ctx, a.logger, pool); err != nil {

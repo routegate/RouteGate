@@ -5,9 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
- "strings"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,8 +122,22 @@ func TestCredentialRemovalHeldDispatchSeparateRolesRehearsal(t *testing.T) {
 	if err=login.QueryRow(ctx,`SELECT count(*) FROM public.schema_migrations`).Scan(&n);err!=nil || n==0 {
 		t.Fatal("least-privileged runtime cannot read ordinary granted public data",err)
 	}
-	if err=RequireAppliedMigrations(ctx,login,"../../migrations");err!=nil {
-		t.Fatal("read-only external migration preflight failed on true runtime login",err)
+	if err := CheckExternalMigrationRuntime(ctx, login, "../../migrations"); err != nil {
+		t.Fatal("shared external admission failed on true runtime login", err)
+	}
+	runtimeURL, err := url.Parse(os.Getenv("ROUTEGATE_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal("parse disposable database URL")
+	}
+	runtimeURL.User = url.UserPassword(runtime, password)
+	checkRuntimeCLI := func() ([]byte, error) {
+		command := exec.CommandContext(ctx, "go", "run", "./cmd/routegate-migrate", "--check-runtime")
+		command.Dir = "../.."
+		command.Env = append(os.Environ(), "ROUTEGATE_DATABASE_URL="+runtimeURL.String(), "ROUTEGATE_MIGRATOR_DATABASE_URL=")
+		return command.CombinedOutput()
+	}
+	if _, err := checkRuntimeCLI(); err != nil {
+		t.Fatal("runtime-only CLI rejected the isolated login", err)
 	}
 	if err := CheckHeldDispatchStartup(ctx, login, false); !errors.Is(err, ErrHeldDispatchRequiresExternalMigrations) {
 		t.Fatal("protected schema accepted startup migrations under the restricted login", err)
@@ -192,6 +207,13 @@ func TestCredentialRemovalHeldDispatchSeparateRolesRehearsal(t *testing.T) {
 	}
 	if err = CheckHeldDispatchRuntimeIsolation(ctx, login); !errors.Is(err, ErrUnsafeHeldDispatchRuntimeRole) {
 		t.Fatal("accepted dispatch namespace grant through role membership", err)
+	}
+
+	if err := CheckExternalMigrationRuntime(ctx, login, "../../migrations"); !errors.Is(err, ErrUnsafeHeldDispatchRuntimeRole) {
+		t.Fatal("shared external admission accepted dispatch namespace access", err)
+	}
+	if output, err := checkRuntimeCLI(); err == nil || !strings.Contains(string(output), ErrUnsafeHeldDispatchRuntimeRole.Error()) {
+		t.Fatal("runtime-only CLI did not report the shared dispatch namespace refusal", err)
 	}
 
 	if _, err = ownerPool.Exec(ctx, `REVOKE rg140_test_acl_holder FROM rg140_test_manager_runtime`); err != nil { t.Fatal(err) }

@@ -35,7 +35,7 @@ The CI rehearsal uses a separate disposable PostgreSQL 16 container with prepare
 
 ## Startup and rollback during credential conversion — 3 December 2026
 
-Manager now checks the historical `/var/lib/routegate-credential-mode` path before opening PostgreSQL. A pending entry, a partial or unreadable directory, and invalid file types withhold startup. An absent directory keeps the normal startup path. A traversable legacy directory containing a regular pin and no pending entry can still reach the existing database admission checks.
+Manager now checks the historical `/var/lib/routegate-credential-mode` path before opening PostgreSQL. A pending entry, a partial or unreadable directory, and invalid file types withhold startup. An absent directory keeps the normal startup path. A traversable directory containing a regular pin and no pending entry can reach database admission in external migration mode.
 
 Ordinary administrative update, down-migration and restore paths refuse to proceed when the conversion directory exists. This includes a pin-only directory because the consolidated updater does not verify the historical pin. CI runs the actual Manager as an unprivileged user in a disposable chroot and checks that refused states stop before database initialization. The shell rollback fixtures exercise pending, partial, pin-only and symbolic-link states without reaching systemd or PostgreSQL.
 
@@ -52,11 +52,12 @@ The publisher is a library for a future conversion workflow. It has no installer
 ## Interrupted credential conversion recovery checks — 3 December 2026
 
 Recovery has two read-only checks. The pending-state reader uses the same exact
-pin format as the writer. It requires a root-owned private directory containing
-only an empty private pending marker and a root-owned single-link pin with mode
-0600. It rejects incomplete publication, symlinks, unsafe permissions and
-unexpected entries without changing the latch. Valid pin syntax alone does not
-establish that the installed files or effective unit match the stored digests.
+pin format as the writer. It requires a root-owned directory with mode 0700 or
+0711 containing only an empty private pending marker and a root-owned
+single-link pin with mode 0600. It rejects incomplete publication, symlinks,
+unsafe permissions and unexpected entries without changing the latch. Valid pin
+syntax alone does not establish that the installed files or effective unit
+match the stored digests.
 
 The PostgreSQL check reuses the existing membership and prepared-transaction
 checks in a read-only transaction. It requires a dedicated idle connection to
@@ -71,8 +72,8 @@ login in the target database still blocks recovery.
 | Host exclusion | Hold the shared host lock, keep services stopped and exclude older Manager binaries that do not check the latch. |
 | Interrupted publication | Verify the pending record and revalidate the installed executable, protected environment and effective systemd unit against the pin. |
 | Old PostgreSQL identity | Independently identify the intended cluster, database and old role. Commit NOLOGIN, drain sessions, check incoming memberships and prepared transactions, and exclude concurrent administrative changes. OIDs alone do not identify a cluster. |
-| External Manager admission | Validate connection with the intended restricted runtime login, its grants and the exact migration journal. Establish how to check readiness without bypassing the startup latch. |
-| Final startup state | Give Manager directory traversal without read access to pin contents. The current 0700 directory blocks an unprivileged Manager even after removal of the pending marker. Test the transition and crash recovery before wiring any removal. |
+| External Manager admission | Use the shared read-only runtime check from Manager and `routegate-migrate --check-runtime` to verify the intended restricted runtime login, its grants and the exact migration journal. This establishes database admission before service readiness. |
+| Final startup state | The chroot rehearsal confirms 0700 withholds access, 0711 with an intact marker still blocks startup, and 0711 with only a 0600 pin permits external-mode database admission. The reader accepts both pending layouts so recovery can recheck after interruption. |
 
 These checks have no recovery command or installer caller. They neither clear
 the pending marker nor alter the marker directory or PostgreSQL roles. Ordinary

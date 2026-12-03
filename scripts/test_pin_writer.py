@@ -89,6 +89,12 @@ class PinWriterTests(unittest.TestCase):
             writer.read_pending_pin(self.fd)
         (self.directory / 'pending.pin').rename(pin)
         self.directory.chmod(0o711)
+        self.assertEqual(writer.read_pending_pin(self.fd), PAYLOAD)
+        pending.chmod(0o711)
+        with self.assertRaisesRegex(PermissionError, 'unsafe conversion directory'):
+            writer.read_pending_pin(self.fd)
+        pending.chmod(0o700)
+        self.directory.chmod(0o755)
         with self.assertRaisesRegex(PermissionError, 'unsafe conversion directory'):
             writer.read_pending_pin(self.fd)
 

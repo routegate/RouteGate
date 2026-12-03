@@ -62,6 +62,10 @@ func checkHeldDispatchRuntimeIsolation(ctx context.Context, pool *pgxpool.Pool, 
 		}
 		return fmt.Errorf("verify held-removal dispatch runtime authority: %w", err)
 	}
+	return checkHeldDispatchNamespaceAccess(ctx, pool)
+}
+
+func checkHeldDispatchNamespaceAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	// A non-member can still receive USAGE or CREATE by an explicit grant
 	// (including PUBLIC). Keep the private-schema ACL check independent.
 	var schemaAccess bool

@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/ikaevus/routegate/backend/internal/db"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Explicit opt-in one-shot migrator, shipped with the matching Manager and SQL.
@@ -139,10 +138,7 @@ func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bo
 	}
 	// The private dispatch schema does not exist at the current schema head.
 	// Reject pre-existing owner authority even before it is introduced.
-	if err = db.CheckExternalMigrationRuntimeRole(ctx, runtime); err != nil {
-		return err
-	}
-	if err = db.CheckHeldDispatchRuntimeIsolation(ctx, runtime); err != nil {
+	if err = db.CheckExternalMigrationRuntimeAuthority(ctx, runtime); err != nil {
 		return err
 	}
 	if apply {
@@ -150,7 +146,7 @@ func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bo
 			return err
 		}
 	}
-	if err = verifyRuntime(ctx, runtime); err != nil {
+	if err = db.CheckExternalMigrationRuntime(ctx, runtime, "migrations"); err != nil {
 		return err
 	}
 	if installDispatch {
@@ -174,24 +170,7 @@ func checkRuntime(ctx context.Context) error {
 		return err
 	}
 	defer runtime.Close()
-	return verifyRuntime(ctx, runtime)
-}
-
-func verifyRuntime(ctx context.Context, runtime *pgxpool.Pool) error {
-	// Shared with the post-DDL check; verification never repairs authority.
-	if err := db.CheckExternalMigrationRuntimeRole(ctx, runtime); err != nil {
-		return err
-	}
-	if err := db.CheckHeldDispatchRuntimeIsolation(ctx, runtime); err != nil {
-		return err
-	}
-	if err := db.RequireAppliedMigrations(ctx, runtime, "migrations"); err != nil {
-		return err
-	}
-	if err := db.CheckRuntimeRequiredPrivileges(ctx, runtime); err != nil {
-		return err
-	}
-	return ctx.Err()
+	return db.CheckExternalMigrationRuntime(ctx, runtime, "migrations")
 }
 
 // initializeSchema is an explicit administrative installation step. It never

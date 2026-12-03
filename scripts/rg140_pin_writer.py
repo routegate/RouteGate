@@ -73,10 +73,10 @@ def _require_trusted_parent(parent_fd):
         raise PermissionError('unsafe parent descriptor')
 
 
-def _open_private_directory(parent_fd, name):
+def _open_conversion_directory(parent_fd, name, *allowed_modes):
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     info = os.fstat(fd)
-    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) not in allowed_modes:
         os.close(fd)
         raise PermissionError(f'unsafe conversion directory: {name}')
     return fd
@@ -89,11 +89,13 @@ def read_pending_pin(parent_fd):
     effective service configuration. This function leaves the latch intact.
     """
     _require_trusted_parent(parent_fd)
-    directory_fd = _open_private_directory(parent_fd, DIRECTORY)
+    # A recovery interrupted after granting traversal can still inspect
+    # the same pending state. A pin-only directory is never accepted here.
+    directory_fd = _open_conversion_directory(parent_fd, DIRECTORY, 0o700, 0o711)
     try:
         if set(os.listdir(directory_fd)) != {PENDING, PIN}:
             raise ValueError('expected only pending marker and published pin')
-        marker_fd = _open_private_directory(directory_fd, PENDING)
+        marker_fd = _open_conversion_directory(directory_fd, PENDING, 0o700)
         try:
             if os.listdir(marker_fd):
                 raise ValueError('pending marker directory must be empty')

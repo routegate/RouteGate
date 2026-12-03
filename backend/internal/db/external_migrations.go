@@ -44,6 +44,31 @@ func ValidateDedicatedMigrationURLs(migratorURL, runtimeURL string) error {
 	return nil
 }
 
+// CheckExternalMigrationRuntimeAuthority verifies the runtime login before
+// the migrator applies DDL. It also works before the protected schema exists.
+func CheckExternalMigrationRuntimeAuthority(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := CheckExternalMigrationRuntimeRole(ctx, pool); err != nil {
+		return err
+	}
+	return checkHeldDispatchNamespaceAccess(ctx, pool)
+}
+
+// CheckExternalMigrationRuntime is the shared, read-only admission check for
+// Manager startup, post-migration verification and recovery with the runtime
+// login. It never repairs grants or modifies the migration journal.
+func CheckExternalMigrationRuntime(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) error {
+	if err := CheckExternalMigrationRuntimeAuthority(ctx, pool); err != nil {
+		return err
+	}
+	if err := RequireAppliedMigrations(ctx, pool, migrationsDir); err != nil {
+		return err
+	}
+	if err := CheckRuntimeRequiredPrivileges(ctx, pool); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 // RequireAppliedMigrations is a read-only startup check for an independently
 // migrated database. It never creates schema_migrations, runs migration SQL,
 // repairs history or advances the schema. Unexpected newer/foreign migration
