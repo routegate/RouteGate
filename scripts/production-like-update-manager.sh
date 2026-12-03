@@ -180,6 +180,10 @@ on_error() {
     log "restoring the previous Manager from ${BACKUP_DIR}"
     if ! systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1; then
       db_restore_rc=1
+    elif ! rg_update_require_no_credential_conversion; then
+      log "ROLLBACK INCOMPLETE: restore withheld; backup retained at ${BACKUP_DIR}"
+      log "RESULT=failed stage=${STAGE}"
+      exit 1
     elif ! rg_update_check_manager_restore_mode "$BACKUP_DIR"; then
       db_restore_rc=1
     elif ((DB_MAY_BE_MUTATED == 1)); then
@@ -205,6 +209,10 @@ on_error() {
       log "ROLLBACK INCOMPLETE: manual recovery needed; backup retained at ${BACKUP_DIR}"
     fi
   elif ((MANAGER_STOPPED == 1)); then
+    if ! rg_update_require_no_credential_conversion; then
+      log "RESULT=failed stage=${STAGE}"
+      exit 1
+    fi
     systemctl start "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1
     if manager_healthy 45; then log "Manager restarted unchanged; nothing was modified"; else log "Manager did not come back after the aborted update"; fi
   fi

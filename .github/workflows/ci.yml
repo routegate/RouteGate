@@ -157,6 +157,7 @@ jobs:
           mkdir "$candidate_dir/bin"
           CGO_ENABLED=0 go build -o "$candidate_dir/bin/routegate-manager" ./cmd/routegate-manager
           sudo bash ../scripts/test-manager-startup-latch.sh "$candidate_dir/bin/routegate-manager"
+          (cd .. && sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.test_pin_writer scripts.test_pin_publication_rollback)
           go build -o "$candidate_dir/bin/routegate-migrate" ./cmd/routegate-migrate
           (cd ../agent && go build -o "$candidate_dir/bin/routegate-agent" ./cmd/routegate-agent)
           export ROUTEGATE_TEST_ROLLBACK_CANDIDATE="$candidate_dir"

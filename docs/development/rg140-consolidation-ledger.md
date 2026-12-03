@@ -39,7 +39,15 @@ Manager now checks the historical `/var/lib/routegate-credential-mode` path befo
 
 Ordinary administrative update, down-migration and restore paths refuse to proceed when the conversion directory exists. This includes a pin-only directory because the consolidated updater does not verify the historical pin. CI runs the actual Manager as an unprivileged user in a disposable chroot and checks that refused states stop before database initialization. The shell rollback fixtures exercise pending, partial, pin-only and symbolic-link states without reaching systemd or PostgreSQL.
 
-This adapts the startup gate from #677 and the pending-state refusal from #664. Pin publication, recovery after an interrupted conversion and protection for old Manager binaries remain to be integrated. The host latch is a startup observation; production conversion still needs the database session and authority controls above.
+This adapts the startup gate from #677 and the pending-state refusal from #664. The new publisher section records publication support. Recovery after an interrupted conversion and protection for older Manager binaries still require integration. The host latch is a startup observation; production conversion still needs the database session and authority controls above.
+
+## Durable credential conversion intent — 3 December 2026
+
+The first-publication primitive from #661 and #678–#680 persists `conversion.pending` before publishing `restore.pin`. It retains the state after success, a crash or any uncertain publication. A second writer cannot overwrite or adopt the first writer's state. The publisher checks the approved native Manager executable and the service account before writing, then rechecks the account after intent becomes durable.
+
+CI exercises the historical durability and process-exclusion tests against the consolidated Manager. It also tests interruption just after syncing the pending directory, and checks the published state against the consolidated rollback entry points. Both Manager publication scripts leave services stopped when conversion state appears during an interrupted update.
+
+The publisher is a library for a future conversion workflow. It has no installer entry point. The corresponding workflow must hold the host lock and finish database admission, session drain and verification before any recovery procedure clears pending state.
 
 ## Host lock consolidation — 3 December 2026
 

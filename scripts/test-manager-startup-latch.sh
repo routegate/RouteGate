@@ -50,4 +50,6 @@ rm -r "$latch"
 ln -s missing "$latch"
 run_case 'invalid credential conversion directory'
 rm "$latch"
+PYTHONDONTWRITEBYTECODE=1 python3 "$(dirname "$0")/exercise-manager-publication-race.py" "$work"
+run_case 'permission denied'
 echo 'Manager startup latch checks passed'
