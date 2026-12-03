@@ -424,14 +424,14 @@ EOF_DATE
   run_management_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
   [[ ! -e "$recovery" && ! -L "$recovery" ]] || fail "pre-feature updater unexpectedly delivered the recovery command"
   cmp -s "$ROOT_DIR/scripts/routegate-update-core.sh" "$tool_dir/routegate-update-core.sh"
-  assert_file_contains "$snapshot/routegate-manager" 'manager-old'
+  sudo grep -Fxq -- 'manager-old' "$snapshot/routegate-manager" || fail "first snapshot lost the original Manager"
 
   run_management_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
   [[ -x "$recovery" ]] || fail "promoted updater did not deliver the recovery command"
   assert_file_contains "$recovery" 'credential-recovery-bridge'
-  assert_file_contains "$snapshot/routegate-manager" 'manager-old'
-  assert_file_contains "$snapshot.1/routegate-manager" 'manager-bridge'
-  assert_file_contains "$snapshot.1/credential-recovery.state" absent
+  sudo grep -Fxq -- 'manager-old' "$snapshot/routegate-manager" || fail "first snapshot lost the original Manager"
+  sudo grep -Fxq -- 'manager-bridge' "$snapshot.1/routegate-manager" || fail "reapply did not back up the upgraded Manager"
+  sudo grep -Fxq -- absent "$snapshot.1/credential-recovery.state" || fail "reapply did not record the previous absence of the recovery command"
 }
 
 test_management_transaction_restores_dispatch_units_on_toolchain_validation_failure() {
