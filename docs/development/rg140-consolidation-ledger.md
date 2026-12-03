@@ -102,6 +102,31 @@ the shared host lock. The existing restore path still refuses every conversion
 state. Releasing the marker requires a recovery coordinator that keeps host
 exclusion while verifying the pending record and both PostgreSQL identities.
 
+## PostgreSQL target identity during credential recovery — 3 December 2026
+
+The database verification takes an independently trusted PostgreSQL system
+identifier, the database name and OID, and the old and replacement role
+identities. It verifies the old-role fence from a distinct administrative
+connection on the pinned primary. It then observes a random transaction-scoped
+advisory lock owned by the replacement backend in the pinned database and
+checks that backend's PostgreSQL login. Database and role names, OIDs and
+connection URLs alone cannot establish that the two connections reach the
+same server instance.
+
+The replacement connection stays in a read-only transaction through the same
+runtime admission checks that Manager and `routegate-migrate --check-runtime`
+use. The probe lock is released on success and refusal. CI provisions a
+restricted runtime login and compares two disposable PostgreSQL clusters with
+identical database and runtime role names. It also covers an incorrect
+database, an incorrect role OID and a missing runtime grant on the correct
+primary.
+
+This is a verifier for a future recovery coordinator. The caller must obtain
+the trusted identity before recovery, hold the shared host lock and exclude
+concurrent changes to administrative authority, routing and installed files.
+The verification does not add a production command or remove the pending
+marker.
+
 ## Host lock consolidation — 3 December 2026
 
 The install, update, recovery, Manager publication, production-like rollback cycle, and Agent repair entry points now serialize on `/run/lock/routegate-update.lock`. Installer and recovery keep their existing operation locks for compatibility with older tools and take them after the shared lock. The rollback cycle keeps its outer workflow lock and holds the shared lock across both deploys and all validations. Nested deploy and down-migration commands use the same inherited descriptor and reject a missing or mismatched descriptor.

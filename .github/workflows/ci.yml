@@ -113,21 +113,39 @@ jobs:
 
       - name: Rehearse credential conversion against isolated PostgreSQL
         run: |
-          container=$(docker run --detach --rm --publish 127.0.0.1::5432 \
-            -e POSTGRES_DB=routegate_conversion_ci -e POSTGRES_USER=routegate \
-            -e POSTGRES_PASSWORD=disposable-conversion-only \
-            -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \
-            postgres:16 -c max_prepared_transactions=8)
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-          for attempt in {1..40}; do
-            if docker exec "$container" pg_isready -h 127.0.0.1 -U routegate -d routegate_conversion_ci; then break; fi
-            sleep 1
-          done
-          docker exec "$container" pg_isready -h 127.0.0.1 -U routegate -d routegate_conversion_ci
-          endpoint=$(docker port "$container" 5432/tcp)
-          [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]
-          ROUTEGATE_TEST_CREDENTIAL_CONVERSION_DATABASE_URL="postgres://routegate:disposable-conversion-only@$endpoint/routegate_conversion_ci?sslmode=disable" \
-            go test ./internal/db -run '^TestCredentialConversion(SessionFence|MembershipPreflight|PreparedPreflight)$' -count=1 -timeout=120s -v
+          primary=
+          other=
+          cleanup_clusters() {
+            for container in "$primary" "$other"; do
+              if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+            done
+          }
+          trap cleanup_clusters EXIT
+          start_cluster() {
+            docker run --detach --rm --publish 127.0.0.1::5432 \
+              -e POSTGRES_DB=routegate_conversion_ci -e POSTGRES_USER=routegate \
+              -e POSTGRES_PASSWORD=disposable-conversion-only \
+              -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \
+              postgres:16 -c max_prepared_transactions=8
+          }
+          cluster_endpoint() {
+            local container=$1 endpoint attempt
+            for attempt in {1..40}; do
+              if docker exec "$container" pg_isready -h 127.0.0.1 -U routegate -d routegate_conversion_ci >/dev/null; then break; fi
+              sleep 1
+            done
+            docker exec "$container" pg_isready -h 127.0.0.1 -U routegate -d routegate_conversion_ci >/dev/null || return 1
+            endpoint=$(docker port "$container" 5432/tcp) || return 1
+            [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]] || return 1
+            printf '%s\n' "$endpoint"
+          }
+          primary=$(start_cluster)
+          other=$(start_cluster)
+          primary_endpoint=$(cluster_endpoint "$primary")
+          other_endpoint=$(cluster_endpoint "$other")
+          ROUTEGATE_TEST_CREDENTIAL_CONVERSION_DATABASE_URL="postgres://routegate:disposable-conversion-only@$primary_endpoint/routegate_conversion_ci?sslmode=disable" \
+          ROUTEGATE_TEST_CREDENTIAL_CONVERSION_OTHER_DATABASE_URL="postgres://routegate:disposable-conversion-only@$other_endpoint/routegate_conversion_ci?sslmode=disable" \
+            go test ./internal/db -run '^TestCredentialConversion(SessionFence|MembershipPreflight|PreparedPreflight|DatabaseIdentity)$' -count=1 -timeout=120s -v
 
       - name: Verify immutable RG-140 job ID binding under real PostgreSQL
         run: |

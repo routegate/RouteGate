@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,9 +45,16 @@ func ValidateDedicatedMigrationURLs(migratorURL, runtimeURL string) error {
 	return nil
 }
 
+// Runtime admission reads the same catalog through either a pool or a pinned
+// connection's transaction during conversion recovery.
+type runtimeAdmissionQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 // CheckExternalMigrationRuntimeAuthority verifies the runtime login before
 // the migrator applies DDL. It also works before the protected schema exists.
-func CheckExternalMigrationRuntimeAuthority(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckExternalMigrationRuntimeAuthority(ctx context.Context, pool runtimeAdmissionQuerier) error {
 	if err := CheckExternalMigrationRuntimeRole(ctx, pool); err != nil {
 		return err
 	}
@@ -56,7 +64,7 @@ func CheckExternalMigrationRuntimeAuthority(ctx context.Context, pool *pgxpool.P
 // CheckExternalMigrationRuntime is the shared, read-only admission check for
 // Manager startup, post-migration verification and recovery with the runtime
 // login. It never repairs grants or modifies the migration journal.
-func CheckExternalMigrationRuntime(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) error {
+func CheckExternalMigrationRuntime(ctx context.Context, pool runtimeAdmissionQuerier, migrationsDir string) error {
 	if err := CheckExternalMigrationRuntimeAuthority(ctx, pool); err != nil {
 		return err
 	}
@@ -74,7 +82,7 @@ func CheckExternalMigrationRuntime(ctx context.Context, pool *pgxpool.Pool, migr
 // repairs history or advances the schema. Unexpected newer/foreign migration
 // identities also fail closed, preventing an old Manager from running against
 // a database initialized by another incompatible code line.
-func RequireAppliedMigrations(ctx context.Context,pool *pgxpool.Pool,migrationsDir string) error {
+func RequireAppliedMigrations(ctx context.Context,pool runtimeAdmissionQuerier,migrationsDir string) error {
 	files,err:=filepath.Glob(filepath.Join(migrationsDir,"*.up.sql"))
 	if err!=nil {return fmt.Errorf("scan migration catalog: %w",err)}
 	sort.Strings(files)

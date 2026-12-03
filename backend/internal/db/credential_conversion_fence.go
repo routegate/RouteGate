@@ -14,9 +14,6 @@ import (
 // changes to the target and control alternate privileged identities. A
 // successful observation neither performs recovery nor permits service start.
 func requireCredentialConversionFence(ctx context.Context, conn *pgx.Conn, roleOID uint32, roleName string, databaseOID uint32, databaseName string) error {
-	if roleOID == 0 || roleName == "" || databaseOID == 0 || databaseName == "" {
-		return errors.New("credential conversion requires pinned role and database identities")
-	}
 	if conn.PgConn().TxStatus() != 'I' {
 		return errors.New("credential conversion requires an idle administrative connection")
 	}
@@ -26,9 +23,20 @@ func requireCredentialConversionFence(ctx context.Context, conn *pgx.Conn, roleO
 	}
 	defer tx.Rollback(ctx)
 
+	if err := inspectCredentialConversionFence(ctx, tx, roleOID, roleName, databaseOID, databaseName); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func inspectCredentialConversionFence(ctx context.Context, tx pgx.Tx, roleOID uint32, roleName string, databaseOID uint32, databaseName string) error {
+	if roleOID == 0 || roleName == "" || databaseOID == 0 || databaseName == "" {
+		return errors.New("credential conversion requires pinned role and database identities")
+	}
+
 	var correctDatabase, canObserve, roleFound, canLogin bool
 	var sessions int64
-	err = tx.QueryRow(ctx, `SELECT
+	err := tx.QueryRow(ctx, `SELECT
  EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE oid=$3::oid AND datname=$4 AND datname=current_database()),
  pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE'),
  EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE oid=$1::oid AND rolname=$2),
@@ -56,5 +64,5 @@ func requireCredentialConversionFence(ctx context.Context, conn *pgx.Conn, roleO
 	if err := RequireNoCredentialConversionPrepared(ctx, tx, roleOID, roleName, databaseOID, databaseName); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return nil
 }

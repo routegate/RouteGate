@@ -17,7 +17,12 @@ import (
 // Keep privileged fixture writes on the separately provisioned database.
 func credentialConversionTestConnection(t *testing.T, ctx context.Context) (string, *pgx.Conn) {
 	t.Helper()
-	url := os.Getenv("ROUTEGATE_TEST_CREDENTIAL_CONVERSION_DATABASE_URL")
+	return credentialConversionTestConnectionAt(t, ctx, "ROUTEGATE_TEST_CREDENTIAL_CONVERSION_DATABASE_URL")
+}
+
+func credentialConversionTestConnectionAt(t *testing.T, ctx context.Context, env string) (string, *pgx.Conn) {
+	t.Helper()
+	url := os.Getenv(env)
 	if url == "" {
 		t.Skip("requires an isolated routegate_conversion_ci database")
 	}

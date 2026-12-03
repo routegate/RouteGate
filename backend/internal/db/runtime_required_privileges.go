@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // CheckRuntimeRequiredPrivileges adapts #652 to the canonical schema-170
@@ -13,7 +11,7 @@ import (
 // privilege argument means ANY, not ALL). Inspection is SELECT-only and never
 // repairs a restored ACL. Call the shared authority guard and exact migration
 // history check first; this check establishes minimum grants, not isolation.
-func CheckRuntimeRequiredPrivileges(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckRuntimeRequiredPrivileges(ctx context.Context, pool runtimeAdmissionQuerier) error {
 	var tables, privileges, lockTables, lockColumns, insertTables []string
 	for _, policy := range runtimePolicy170 {
 		for _, privilege := range strings.Split(policy.privileges, ", ") {

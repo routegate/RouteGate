@@ -65,7 +65,7 @@ func checkHeldDispatchRuntimeIsolation(ctx context.Context, pool *pgxpool.Pool, 
 	return checkHeldDispatchNamespaceAccess(ctx, pool)
 }
 
-func checkHeldDispatchNamespaceAccess(ctx context.Context, pool *pgxpool.Pool) error {
+func checkHeldDispatchNamespaceAccess(ctx context.Context, pool runtimeAdmissionQuerier) error {
 	// A non-member can still receive USAGE or CREATE by an explicit grant
 	// (including PUBLIC). Keep the private-schema ACL check independent.
 	var schemaAccess bool
@@ -87,7 +87,7 @@ var ErrUnsafeExternalMigrationRuntimeRole = errors.New("external migrations requ
 // it must run even before routegate_dispatch exists: database ownership,
 // public-object ownership or an inheritable/SET ROLE path to them already
 // invalidates the least-privileged runtime boundary. This check is SELECT-only.
-func CheckExternalMigrationRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckExternalMigrationRuntimeRole(ctx context.Context, pool runtimeAdmissionQuerier) error {
 	var unsafe bool
 	err := pool.QueryRow(ctx, `SELECT
 		session_user <> current_user
