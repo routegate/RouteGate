@@ -45,18 +45,38 @@ PY
 health_url="http://127.0.0.1:$http_port/api/admin/health"
 work=$(mktemp -d)
 account_created=0
+declare -A original_owner original_mode
 cleanup() {
   systemctl stop "$unit" >/dev/null 2>&1 || true
   systemctl reset-failed "$unit" >/dev/null 2>&1 || true
   rm -rf -- "${managed_paths[@]}" "$work"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if (( account_created )); then userdel routegate; fi
+  for path in "${!original_owner[@]}"; do
+    chown "${original_owner[$path]}" "$path"
+    chmod "${original_mode[$path]}" "$path"
+  done
 }
 trap cleanup EXIT
 
 # Keep the host lock through publication, completion and HTTP readiness.
 source "$repo/scripts/routegate-update-core.sh"
 RG_UPDATE_LOCK_FILE="$lock" rg_update_acquire_production_like_lock direct
+
+# Hosted runners can grant write access to their preinstalled tool paths.
+# Preserve their metadata and apply the normal recovery ownership boundary
+# for the duration of the test instead of relaxing the verifier.
+for path in /usr/local /usr/local/bin /opt; do
+  [[ -d "$path" && ! -L "$path" ]] || exit 2
+  read -r owner mode < <(stat -c '%u:%g %a' "$path")
+  if [[ $owner != 0:* ]] || (( 8#$mode & 8#022 )); then
+    original_owner["$path"]=$owner
+    original_mode["$path"]=$mode
+    chown "0:${owner#*:}" "$path"
+    chmod go-w "$path"
+    printf 'Protected runner ancestor for recovery fixture: %s\n' "$path"
+  fi
+done
 useradd --system --uid "$fixture_uid" --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin routegate
 account_created=1
 install -D -m 0755 "$bundle/bin/routegate-manager" "$manager"
@@ -120,6 +140,7 @@ done
 systemctl stop "$unit"
 systemctl reset-failed "$unit" >/dev/null 2>&1 || true
 [[ $found_latch_failure == 1 ]] || { printf 'Pending Manager startup did not report its latch refusal.\n' >&2; exit 1; }
+printf 'systemd Manager startup reached the pending conversion latch and was refused.\n'
 
 complete_conversion() {
   ROUTEGATE_TEST_ADMIN_URL="postgres://postgres:disposable-ci-only@127.0.0.1:$database_port/routegate?sslmode=disable" \
