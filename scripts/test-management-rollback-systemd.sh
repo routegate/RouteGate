@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Invoked by the published-schema rehearsal on a disposable GitHub runner.
 set -Eeuo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && $# == 4 && $EUID == 0 ]] || exit 2
+[[ ${GITHUB_ACTIONS:-} == true && $# == 5 && $EUID == 0 ]] || exit 2
 export PATH="$1:/usr/sbin:/usr/bin:/sbin:/bin"
 archive=$2
 database_url=$3
 role=$4
 case "$role" in
-  management|hybrid) ;;
+  management|hybrid|release) ;;
   *) exit 2 ;;
 esac
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -52,6 +52,30 @@ printf '[Service]\nExecStart=%s\n' "$binary" > "$unit"
 cp "$unit" "$backup/routegate-manager.service"
 tar -czf "$backup/manager-migrations.tar.gz" -C "$root/opt/routegate-manager" migrations
 tar -czf "$backup/frontend.tar.gz" -C "$root/var/www" routegate
+
+if [[ "$role" == release ]]; then
+  release_dir="$fixture/release"
+  mkdir "$release_dir"
+  tar -xzf "$5" -C "$release_dir" ./bin/routegate-manager ./manager/migrations
+  install -m 0755 "$release_dir/bin/routegate-manager" "$backup/routegate-manager"
+  tar -czf "$backup/manager-migrations.tar.gz" -C "$release_dir/manager" migrations
+  manager_addr=127.0.0.1:18741
+  if curl --silent --max-time 1 "http://$manager_addr/" >/dev/null; then
+    printf 'Release Manager fixture endpoint is already in use.\n' >&2
+    exit 1
+  fi
+  export RG_UPDATE_HEALTH_URL="http://$manager_addr/api/admin/health"
+  {
+    printf 'ROUTEGATE_DATABASE_URL=%s\n' "$database_url"
+    printf 'ROUTEGATE_HTTP_ADDR=%s\n' "$manager_addr"
+    printf 'ROUTEGATE_MASTER_KEY_FILE=%s/master.key\n' "$fixture"
+  } >> "$backup/manager.env"
+  {
+    printf 'WorkingDirectory=%s/opt/routegate-manager\n' "$root"
+    printf 'EnvironmentFile=%s/etc/routegate/manager.env\n' "$root"
+  } >> "$unit"
+  cp "$unit" "$backup/routegate-manager.service"
+fi
 
 if [[ "$role" == hybrid ]]; then
   agent_binary="$root/usr/local/bin/routegate-agent"
@@ -106,7 +130,23 @@ fi
 
 cp "$archive" "$backup/routegate.pgdump"
 restore_backup
-wait_version baseline "$RG_UPDATE_MANAGER_SERVICE" "$marker"
+if [[ "$role" == release ]]; then
+  ready=0
+  for _ in {1..20}; do
+    if curl -fsS --max-time 1 "$RG_UPDATE_HEALTH_URL" >/dev/null; then
+      ready=1
+      break
+    fi
+    systemctl is-active --quiet "$RG_UPDATE_MANAGER_SERVICE" || break
+    sleep 0.5
+  done
+  (( ready == 1 )) || { printf 'Restored release Manager did not become healthy.\n' >&2; exit 1; }
+  pid=$(systemctl show -p MainPID --value "$RG_UPDATE_MANAGER_SERVICE")
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+  cmp -s "$backup/routegate-manager" "/proc/$pid/exe"
+else
+  wait_version baseline "$RG_UPDATE_MANAGER_SERVICE" "$marker"
+fi
 if [[ "$role" == hybrid ]]; then
   wait_version baseline "$RG_UPDATE_AGENT_SERVICE" "$agent_marker"
 fi

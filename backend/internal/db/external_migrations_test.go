@@ -210,13 +210,17 @@ WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
 		if err != nil {
 			t.Fatal("locate matching PostgreSQL restore client", err)
 		}
-		for _, role := range []string{"management", "hybrid"} {
+		releaseBundle := os.Getenv("ROUTEGATE_TEST_ROLLBACK_RELEASE")
+		if releaseBundle == "" {
+			t.Fatal("systemd rollback rehearsal requires the verified published release bundle")
+		}
+		for _, role := range []string{"management", "hybrid", "release"} {
 			if _, err := pool.Exec(ctx, `UPDATE public.users SET display_name='Changed before systemd rollback' WHERE id=$1::uuid`, userID); err != nil {
 				t.Fatal("change account before systemd restore", err)
 			}
 			restore := exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
 				"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
-				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role)
+				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role, releaseBundle)
 			if out, err := restore.CombinedOutput(); err != nil {
 				t.Fatalf("%s systemd rollback: %v\n%s", role, err, out)
 			}

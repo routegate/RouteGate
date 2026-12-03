@@ -132,6 +132,13 @@ jobs:
 
       - name: Verify externally migrated Manager preflight and schema-170 table catalog
         run: |
+          release_bundle=$(mktemp)
+          trap 'rm -f -- "$release_bundle"' EXIT
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://github.com/routegate/RouteGate/releases/download/v0.2.0-rc.2/routegate-v0.2.0-rc.2-linux-amd64.tar.gz \
+            --output "$release_bundle"
+          printf '%s  %s\n' aaa97261e26d26a8bef8fd666774504e565395f4a5c0deaf2f2573203c23d176 "$release_bundle" | sha256sum --check
+          export ROUTEGATE_TEST_ROLLBACK_RELEASE="$release_bundle"
           ROUTEGATE_TEST_SYSTEMD_ROLLBACK=1 go test ./internal/db -run TestExternalMigration -count=1 -timeout=120s -v
           go test ./internal/db -run TestRG140Schema170PublicTableInventory -count=1 -timeout=120s -v
 
