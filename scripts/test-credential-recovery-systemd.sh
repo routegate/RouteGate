@@ -25,7 +25,12 @@ for path in "${managed_paths[@]}"; do
   fi
 done
 [[ $(systemctl show "$unit" -p LoadState --value) == not-found ]] || exit 2
-if getent passwd routegate >/dev/null || getent group routegate >/dev/null; then
+# Docker's PostgreSQL account can share the default host system-account UID.
+# Use the isolated fixture UID already used by the Manager publication test.
+fixture_uid=62042
+if getent passwd routegate >/dev/null || getent group routegate >/dev/null ||
+    getent passwd "$fixture_uid" >/dev/null ||
+    [[ $(docker exec "$container" id -u postgres) == "$fixture_uid" ]]; then
   printf 'Credential recovery fixture requires an unused routegate system account.\n' >&2
   exit 2
 fi
@@ -52,7 +57,7 @@ trap cleanup EXIT
 # Keep the host lock through publication, completion and HTTP readiness.
 source "$repo/scripts/routegate-update-core.sh"
 RG_UPDATE_LOCK_FILE="$lock" rg_update_acquire_production_like_lock direct
-useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin routegate
+useradd --system --uid "$fixture_uid" --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin routegate
 account_created=1
 install -D -m 0755 "$bundle/bin/routegate-manager" "$manager"
 install -D -m 0755 "$bundle/bin/routegate-migrate" "$migrator"
