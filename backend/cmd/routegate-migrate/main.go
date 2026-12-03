@@ -21,6 +21,7 @@ func main() {
 	// existing privileged migrator, rather than adding another Manager DDL path.
 	runtimeRole := flag.String("create-runtime-role", "", "create a new NOLOGIN runtime role on the fully migrated canonical schema, then exit")
 	checkOnly := flag.Bool("check-runtime", false, "verify runtime isolation, migration history and required grants without changing the database")
+	checkConversion := flag.Bool("check-conversion-target", false, "verify a pinned credential conversion target from stdin without changing the database")
 	checkConnections := flag.Bool("check-connections", false, "verify both independent database identities and runtime grants without applying migrations")
 	initialize := flag.Bool("initialize-schema", false, "apply canonical schema using only the explicit database owner connection, before runtime provisioning")
 	installDispatch := flag.Bool("install-held-dispatch-schema", false, "install the protected revocation schema on an externally migrated database")
@@ -32,7 +33,7 @@ func main() {
 			requested = true
 		}
 	})
-	if (*installDispatch && (requested || *initialize || *checkOnly || *checkConnections)) || (*passwordStdin && !requested) || (*initialize && (requested || *checkOnly || *checkConnections)) || flag.NArg() != 0 || (requested && (*runtimeRole == "" || *checkOnly || *checkConnections)) || (*checkOnly && *checkConnections) {
+	if (*checkConversion && (requested || *initialize || *installDispatch || *checkOnly || *checkConnections)) || (*installDispatch && (requested || *initialize || *checkOnly || *checkConnections)) || (*passwordStdin && !requested) || (*initialize && (requested || *checkOnly || *checkConnections)) || flag.NArg() != 0 || (requested && (*runtimeRole == "" || *checkOnly || *checkConnections)) || (*checkOnly && *checkConnections) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -44,6 +45,8 @@ func main() {
 		err = initializeSchema(ctx, logger)
 	} else if *installDispatch {
 		err = runMode(ctx, logger, false, true)
+	} else if *checkConversion {
+		err = checkConversionTarget(ctx, os.Stdin)
 	} else if *checkConnections {
 		err = runMode(ctx, logger, false, false)
 	} else if *checkOnly {

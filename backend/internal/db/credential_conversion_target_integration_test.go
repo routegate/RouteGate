@@ -1,12 +1,17 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/url"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +44,7 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 	suffix := hex.EncodeToString(random[:8])
 	const database, migrations = "routegate_conversion_ci", "../../migrations"
 	old, runtimeName := "rg140_target_old_"+suffix, "rg140_target_runtime_"+suffix
-	exec := func(conn *pgx.Conn, sql string) {
+	runSQL := func(conn *pgx.Conn, sql string) {
 		t.Helper()
 		if _, err := conn.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -60,12 +65,12 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 		return conn
 	}
 	oldIdent := pgx.Identifier{old}.Sanitize()
-	exec(admin, "CREATE ROLE "+oldIdent+" LOGIN")
-	exec(otherAdmin, "CREATE ROLE "+oldIdent+" LOGIN")
+	runSQL(admin, "CREATE ROLE "+oldIdent+" LOGIN")
+	runSQL(otherAdmin, "CREATE ROLE "+oldIdent+" LOGIN")
 	runtimeIdent := pgx.Identifier{runtimeName}.Sanitize()
 	// This stand-in can connect under the same database and role names, but
 	// cannot hold a lock visible on the administrative cluster.
-	exec(otherAdmin, "CREATE ROLE "+runtimeIdent+" LOGIN PASSWORD '"+password+"'")
+	runSQL(otherAdmin, "CREATE ROLE "+runtimeIdent+" LOGIN PASSWORD '"+password+"'")
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	owner, err := Connect(ctx, primaryURL, logger)
@@ -87,15 +92,15 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.systemIdentifier != systemIdentifier || target.databaseName != database ||
-		target.oldRoleName != old || target.runtimeRoleName != runtimeName {
+	if target.SystemIdentifier != systemIdentifier || target.DatabaseName != database ||
+		target.OldRoleName != old || target.RuntimeRoleName != runtimeName {
 		t.Fatal("captured the wrong PostgreSQL target")
 	}
-	if err := verifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err == nil ||
+	if err := VerifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err == nil ||
 		!strings.Contains(err.Error(), "still allows login") {
 		t.Fatalf("captured a target but passed recovery before old login was fenced: %v", err)
 	}
-	exec(admin, "ALTER ROLE "+oldIdent+" NOLOGIN")
+	runSQL(admin, "ALTER ROLE "+oldIdent+" NOLOGIN")
 
 	assertNoProbeLocks := func(connection *pgx.Conn) {
 		t.Helper()
@@ -105,7 +110,7 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 			t.Fatalf("runtime transaction or probe lock leaked: count=%d err=%v", count, err)
 		}
 	}
-	if err := verifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err != nil {
+	if err := VerifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err != nil {
 		t.Fatal("matching primary and provisioned runtime login refused", err)
 	}
 	assertNoProbeLocks(runtime)
@@ -114,7 +119,7 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 		name    string
 		admin   *pgx.Conn
 		runtime *pgx.Conn
-		change  func(*credentialConversionTarget)
+		change  func(*CredentialConversionTarget)
 		want    string
 	}{
 		{name: "other cluster with matching database and login names", admin: admin, runtime: otherRuntime,
@@ -124,10 +129,10 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 		{name: "administration on other primary", admin: otherAdmin, runtime: otherRuntime,
 			want: "administrative connection is not on the pinned primary"},
 		{name: "wrong runtime role OID", admin: admin, runtime: runtime,
-			change: func(target *credentialConversionTarget) { target.runtimeRoleOID++ },
+			change: func(target *CredentialConversionTarget) { target.RuntimeRoleOID++ },
 			want:   "pinned role identity changed"},
 		{name: "wrong database OID", admin: admin, runtime: runtime,
-			change: func(target *credentialConversionTarget) { target.databaseOID++ },
+			change: func(target *CredentialConversionTarget) { target.DatabaseOID++ },
 			want:   "connection is not on the pinned database"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -135,7 +140,7 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 			if scenario.change != nil {
 				scenario.change(&want)
 			}
-			err := verifyCredentialConversionDatabase(ctx, scenario.admin, scenario.runtime, want, migrations)
+			err := VerifyCredentialConversionDatabase(ctx, scenario.admin, scenario.runtime, want, migrations)
 			if err == nil || !strings.Contains(err.Error(), scenario.want) {
 				t.Fatalf("expected %q, got %v", scenario.want, err)
 			}
@@ -143,15 +148,39 @@ func TestCredentialConversionDatabaseIdentity(t *testing.T) {
 		})
 	}
 
-	exec(admin, "REVOKE SELECT ON public.schema_migrations FROM "+runtimeIdent)
-	if err := verifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); !errors.Is(err, ErrExternalMigrationIncomplete) {
+	if migrator := os.Getenv("ROUTEGATE_TEST_CREDENTIAL_RECOVERY_MIGRATOR"); migrator != "" {
+		runtimeURL, err := url.Parse(primaryURL)
+		if err != nil {
+			t.Fatal("could not parse disposable runtime URL")
+		}
+		runtimeURL.User = url.UserPassword(runtimeName, password)
+		payload, err := json.Marshal(map[string]any{
+			"target": target, "migrator": migrator, "admin_url": primaryURL,
+			"wrong_admin_url": otherURL, "runtime_url": runtimeURL.String(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(ctx, "/usr/bin/python3", "-m", "scripts.exercise_credential_recovery")
+		command.Dir = "../../.."
+		command.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+		command.Stdin = bytes.NewReader(payload)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("credential recovery rehearsal: %v: %s", err, output)
+		} else {
+			t.Log(string(output))
+		}
+	}
+
+	runSQL(admin, "REVOKE SELECT ON public.schema_migrations FROM "+runtimeIdent)
+	if err := VerifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); !errors.Is(err, ErrExternalMigrationIncomplete) {
 		t.Fatalf("same target with unreadable migration journal accepted: %v", err)
 	}
 	assertNoProbeLocks(runtime)
 
-	exec(admin, "DROP ROLE "+oldIdent)
-	exec(admin, "CREATE ROLE "+oldIdent+" NOLOGIN")
-	if err := verifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err == nil ||
+	runSQL(admin, "DROP ROLE "+oldIdent)
+	runSQL(admin, "CREATE ROLE "+oldIdent+" NOLOGIN")
+	if err := VerifyCredentialConversionDatabase(ctx, admin, runtime, target, migrations); err == nil ||
 		!strings.Contains(err.Error(), "pinned role identity changed") {
 		t.Fatalf("same-name replacement of the original old role accepted: %v", err)
 	}

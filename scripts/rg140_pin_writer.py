@@ -1,4 +1,4 @@
-"""Unwired credential conversion state primitives.
+"""Credential conversion state and recovery primitives.
 
 Caller must validate credentials, effective service configuration and binary,
 stop services, and hold the host transaction lock before using this primitive.
@@ -168,32 +168,35 @@ def read_pending_pin(parent_fd):
     function leaves the latch intact.
     """
     _require_trusted_parent(parent_fd)
-    # A recovery interrupted after granting traversal can still inspect
-    # the same pending state. A pin-only directory is never accepted here.
     directory_fd = _open_conversion_directory(parent_fd, DIRECTORY, 0o700, 0o711)
     try:
-        if set(os.listdir(directory_fd)) != {PENDING, PIN}:
-            raise ValueError('expected only pending marker and published pin')
+        return _read_pin(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _read_pin(directory_fd, *, recovery=False):
+    entries = set(os.listdir(directory_fd))
+    if entries == {PIN, PENDING}:
         marker_fd = _open_conversion_directory(directory_fd, PENDING, 0o700)
         try:
             if os.listdir(marker_fd):
                 raise ValueError('pending marker directory must be empty')
         finally:
             os.close(marker_fd)
+    elif not (recovery and entries == {PIN}):
+        raise ValueError('expected only pending marker and published pin')
 
-        inode = os.open(PIN, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory_fd)
-        try:
-            info = os.fstat(inode)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
-                    stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
-                raise PermissionError('unsafe published pin')
-            # Open the inspected inode after excluding symlinks, devices and FIFOs.
-            with open(f'/proc/self/fd/{inode}', 'rb') as stream:
-                return _parse_restore_pin(stream.read(_MAX_PIN_BYTES + 1))
-        finally:
-            os.close(inode)
+    inode = os.open(PIN, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory_fd)
+    try:
+        info = os.fstat(inode)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+                stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise PermissionError('unsafe published pin')
+        with open(f'/proc/self/fd/{inode}', 'rb') as stream:
+            return _parse_restore_pin(stream.read(_MAX_PIN_BYTES + 1))
     finally:
-        os.close(directory_fd)
+        os.close(inode)
 
 
 @contextmanager
@@ -215,7 +218,8 @@ def _sha256(stream):
     return digest.hexdigest().encode()
 
 
-def _protected_file_digest(root_fd, path):
+@contextmanager
+def _open_protected_file(root_fd, path, *, executable=False):
     *directories, name = path.lstrip('/').split('/')
     with _open_protected_directory(root_fd, directories) as parent_fd:
         inode = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
@@ -225,13 +229,17 @@ def _protected_file_digest(root_fd, path):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
                     mode & 0o7022 or info.st_nlink != 1 or
                     (path == MANAGER_ENV and mode != 0o600) or
-                    (path == MANAGER_BINARY and not mode & 0o111)):
+                    (executable and not mode & 0o111)):
                 raise PermissionError(f'unsafe installed Manager file: {path}')
-            # Inspect the same inode we hash without opening special files.
-            with open(f'/proc/self/fd/{inode}', 'rb') as stream:
-                return _sha256(stream)
+            yield inode
         finally:
             os.close(inode)
+
+
+def _protected_file_digest(root_fd, path):
+    with _open_protected_file(root_fd, path, executable=path == MANAGER_BINARY) as inode:
+        with open(f'/proc/self/fd/{inode}', 'rb') as stream:
+            return _sha256(stream)
 
 
 _UNIT_PROPERTIES = {
@@ -245,6 +253,7 @@ _UNIT_PROPERTIES = {
     'Group': 'routegate',
     'WorkingDirectory': '/opt/routegate-manager',
     'EnvironmentFiles': MANAGER_ENV + ' (ignore_errors=no)',
+    'UnsetEnvironment': '',
 }
 
 
@@ -290,13 +299,17 @@ def verify_pending_installation(root_fd):
     """
     with _open_protected_directory(root_fd, ('var', 'lib')) as parent_fd:
         pin = read_pending_pin(parent_fd)
+    _verify_installation(root_fd, pin)
+    return pin.target
+
+
+def _verify_installation(root_fd, pin):
     for path, expected in ((MANAGER_ENV, pin.environment_digest),
                            (MANAGER_UNIT, pin.unit_digest),
                            (MANAGER_BINARY, pin.binary_digest)):
         if _protected_file_digest(root_fd, path) != expected:
             raise ValueError(f'installed Manager file differs from pin: {path}')
     _require_loaded_manager_unit(_read_systemd_properties('routegate-manager.service'))
-    return pin.target
 
 
 def publish_first_pin(parent_fd, payload, *, manager_binary=MANAGER_BINARY):

@@ -139,8 +139,34 @@ file digests it verified.
 A process-exit rehearsal reopens the pin after the final directory sync and
 recovers the original identity with `conversion.pending` intact. PostgreSQL
 tests capture the identities before NOLOGIN, verify after the fence, and reject
-an old role recreated under the same name. Production orchestration and marker
-removal still require a separate integration of these checks.
+an old role recreated under the same name.
+
+## Explicit credential recovery completion — 3 December 2026
+
+The recovery operation validates the shared host lock descriptor, verifies
+the stopped Manager against the pin and checks PostgreSQL via the installed
+migrator. The read-only migrator mode uses the pinned target on stdin and the
+runtime connection from the verified Manager environment file. It requires
+the installer's single-line quoted environment format with explicit external
+mode. The independent administrative connection is provided by the caller.
+
+Completion removes the marker and syncs the directory while its mode is
+0700, which still blocks unprivileged Manager startup. Only after that write
+is durable does it grant traversal with mode 0711. A pin-only directory that
+remains closed after interruption can be rechecked and completed. The
+completed layout can also be rechecked while the service remains stopped.
+
+CI exercises the operation with the compiled migrator and two disposable
+PostgreSQL clusters. The test checks lock contention, rejection of the wrong
+cluster, interruption after marker removal, a failed final sync followed by
+re-closing the directory, and a repeat from the still-closed directory. The systemd and process observations in this combined fixture are
+substituted with the known stopped-service state. Separate CI tests cover both
+using a real Manager and systemd.
+
+The coordinator is available as a source-level operation. No installer,
+updater or service automatically invokes it. It does not start Manager or
+change any PostgreSQL roles. The caller must keep older Manager binaries
+excluded and serialize administrative changes.
 
 ## Host lock consolidation — 3 December 2026
 
