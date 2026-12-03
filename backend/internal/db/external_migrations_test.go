@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -159,6 +161,21 @@ VALUES ($1,'disposable-release-upgrade-placeholder',$2) RETURNING id::text`, ema
 	const releaseVersion = "000155_config_apply_trigger_invariant_repair"
 	releaseMigrations := copyMigrationsBefore(t, migrations, "000156")
 	apply(releaseMigrations, releaseVersion)
+	systemdRollback := os.Getenv("ROUTEGATE_TEST_SYSTEMD_ROLLBACK") == "1"
+	var releaseAgentID string
+	agentToken := "rg_agent_" + strings.Repeat("A", 43) // Only for the disposable routegate_ci database.
+	if systemdRollback {
+		digest := sha256.Sum256([]byte(agentToken))
+		if err := pool.QueryRow(ctx, `
+WITH node AS (
+    INSERT INTO servers (name, status) VALUES ('Release rollback rehearsal', 'active') RETURNING id
+)
+INSERT INTO agents (server_id, agent_version, token_hash, status, last_seen_at)
+SELECT id, 'pre-rollback', $1, 'registered', NULL FROM node
+RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err != nil {
+			t.Fatal("seed disposable release Agent before snapshot", err)
+		}
+	}
 	backupDir := t.TempDir()
 	dump := exec.CommandContext(ctx, "pg_dump", "--format=custom",
 		"--file", filepath.Join(backupDir, "routegate.pgdump"), "--dbname", databaseURL)
@@ -202,7 +219,7 @@ WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
 		t.Fatal("schema 170 table survived the down migrations")
 	}
 
-	if os.Getenv("ROUTEGATE_TEST_SYSTEMD_ROLLBACK") == "1" {
+	if systemdRollback {
 		if os.Getenv("GITHUB_ACTIONS") != "true" {
 			t.Fatal("systemd rollback rehearsal requires a disposable GitHub runner")
 		}
@@ -214,19 +231,30 @@ WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
 		if releaseBundle == "" {
 			t.Fatal("systemd rollback rehearsal requires the verified published release bundle")
 		}
+		agentConfig := filepath.Join(backupDir, "release-agent.yaml")
+		if err := os.WriteFile(agentConfig, []byte("agent_token: "+agentToken+"\n"), 0600); err != nil {
+			t.Fatal("write disposable Agent token", err)
+		}
 		for _, role := range []string{"management", "hybrid", "release"} {
 			if _, err := pool.Exec(ctx, `UPDATE public.users SET display_name='Changed before systemd rollback' WHERE id=$1::uuid`, userID); err != nil {
 				t.Fatal("change account before systemd restore", err)
 			}
 			restore := exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
 				"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
-				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role, releaseBundle)
+				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role, releaseBundle, agentConfig)
 			if out, err := restore.CombinedOutput(); err != nil {
 				t.Fatalf("%s systemd rollback: %v\n%s", role, err, out)
 			}
 			if err := pool.QueryRow(ctx, `SELECT display_name FROM public.users WHERE id=$1::uuid`, userID).
 				Scan(&actualName); err != nil || actualName != displayName {
 				t.Fatalf("%s rollback did not restore original account data: %v", role, err)
+			}
+			if role == "release" {
+				var accepted bool
+				if err := pool.QueryRow(ctx, `SELECT status = 'online' AND last_seen_at IS NOT NULL
+FROM agents WHERE id=$1::uuid`, releaseAgentID).Scan(&accepted); err != nil || !accepted {
+					t.Fatalf("restored release Manager did not persist the Agent heartbeat: %v", err)
+				}
 			}
 			t.Logf("%s systemd rollback passed", role)
 		}

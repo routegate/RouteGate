@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Invoked by the published-schema rehearsal on a disposable GitHub runner.
 set -Eeuo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && $# == 5 && $EUID == 0 ]] || exit 2
+[[ ${GITHUB_ACTIONS:-} == true && $# == 6 && $EUID == 0 ]] || exit 2
 export PATH="$1:/usr/sbin:/usr/bin:/sbin:/bin"
 archive=$2
 database_url=$3
@@ -21,7 +21,7 @@ unit="/run/systemd/system/$RG_UPDATE_MANAGER_SERVICE"
 agent_unit="/run/systemd/system/$RG_UPDATE_AGENT_SERVICE"
 cleanup() {
   systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1 || true
-  if [[ "$role" == hybrid ]]; then
+  if [[ "$role" != management ]]; then
     systemctl stop "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || true
   fi
   rm -f -- "$unit" "$agent_unit"
@@ -56,7 +56,7 @@ tar -czf "$backup/frontend.tar.gz" -C "$root/var/www" routegate
 if [[ "$role" == release ]]; then
   release_dir="$fixture/release"
   mkdir "$release_dir"
-  tar -xzf "$5" -C "$release_dir" ./bin/routegate-manager ./manager/migrations
+  tar -xzf "$5" -C "$release_dir" ./bin/routegate-manager ./bin/routegate-agent ./manager/migrations
   install -m 0755 "$release_dir/bin/routegate-manager" "$backup/routegate-manager"
   tar -czf "$backup/manager-migrations.tar.gz" -C "$release_dir/manager" migrations
   manager_addr=127.0.0.1:18741
@@ -77,17 +77,28 @@ if [[ "$role" == release ]]; then
   cp "$unit" "$backup/routegate-manager.service"
 fi
 
-if [[ "$role" == hybrid ]]; then
+if [[ "$role" != management ]]; then
   agent_binary="$root/usr/local/bin/routegate-agent"
   agent_marker="$fixture/agent-version"
   write_binary baseline "$backup/routegate-agent" "$agent_marker"
   write_binary candidate "$agent_binary" "$agent_marker"
-  printf '[Service]\nExecStart=%s\n' "$agent_binary" > "$agent_unit"
+  if [[ "$role" == release ]]; then
+    install -m 0755 "$release_dir/bin/routegate-agent" "$backup/routegate-agent"
+    agent_config="$fixture/agent.yaml"
+    install -m 0600 "$6" "$agent_config"
+    {
+      printf 'manager_url: "http://%s"\n' "$manager_addr"
+      printf 'service_control_enabled: false\nclient_presence_enabled: false\ntraffic_collection_enabled: false\n'
+    } >> "$agent_config"
+    printf '[Service]\nExecStart=%s --config %s\n' "$agent_binary" "$agent_config" > "$agent_unit"
+  else
+    printf '[Service]\nExecStart=%s\n' "$agent_binary" > "$agent_unit"
+  fi
   cp "$agent_unit" "$backup/routegate-agent.service"
 fi
 
 restore_backup() {
-  if [[ "$role" == hybrid ]]; then
+  if [[ "$role" != management ]]; then
     rg_update_restore_backup "$backup" "$database_url" 1
   else
     rg_update_restore_management_backup "$backup" "$database_url" 1
@@ -109,7 +120,7 @@ wait_version() {
 systemctl daemon-reload
 systemctl start "$RG_UPDATE_MANAGER_SERVICE"
 wait_version candidate "$RG_UPDATE_MANAGER_SERVICE" "$marker"
-if [[ "$role" == hybrid ]]; then
+if [[ "$role" != management ]]; then
   systemctl start "$RG_UPDATE_AGENT_SERVICE"
   wait_version candidate "$RG_UPDATE_AGENT_SERVICE" "$agent_marker"
 fi
@@ -122,7 +133,7 @@ fi
 [[ $(systemctl show -p ActiveState --value "$RG_UPDATE_MANAGER_SERVICE") == inactive ]]
 [[ $(cat "$marker") == candidate ]]
 rm -f -- "$marker"
-if [[ "$role" == hybrid ]]; then
+if [[ "$role" != management ]]; then
   [[ $(systemctl show -p ActiveState --value "$RG_UPDATE_AGENT_SERVICE") == inactive ]]
   [[ $(cat "$agent_marker") == candidate ]]
   rm -f -- "$agent_marker"
@@ -144,6 +155,21 @@ if [[ "$role" == release ]]; then
   pid=$(systemctl show -p MainPID --value "$RG_UPDATE_MANAGER_SERVICE")
   [[ "$pid" =~ ^[1-9][0-9]*$ ]]
   cmp -s "$backup/routegate-manager" "/proc/$pid/exe"
+  agent_pid=$(systemctl show -p MainPID --value "$RG_UPDATE_AGENT_SERVICE")
+  [[ "$agent_pid" =~ ^[1-9][0-9]*$ ]]
+  cmp -s "$backup/routegate-agent" "/proc/$agent_pid/exe"
+  invocation=$(systemctl show -p InvocationID --value "$RG_UPDATE_AGENT_SERVICE")
+  [[ "$invocation" =~ ^[0-9a-f]{32}$ ]]
+  accepted=0
+  for _ in {1..20}; do
+    if journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | grep -F 'heartbeat accepted' >/dev/null; then
+      accepted=1
+      break
+    fi
+    systemctl is-active --quiet "$RG_UPDATE_AGENT_SERVICE" || break
+    sleep 0.5
+  done
+  (( accepted == 1 )) || { printf 'Restored release Agent did not complete a heartbeat.\n' >&2; exit 1; }
 else
   wait_version baseline "$RG_UPDATE_MANAGER_SERVICE" "$marker"
 fi
