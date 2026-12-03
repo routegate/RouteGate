@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,37 +62,67 @@ func TestCredentialConversionSessionFence(t *testing.T) {
 			}
 		}(name)
 	}
-	connect := func(name string) (*pgx.Conn, error) {
+	connect := func(name, database string) (*pgx.Conn, error) {
 		cfg, err := pgx.ParseConfig(url)
 		if err != nil {
 			return nil, err
 		}
-		cfg.User, cfg.Password = name, password
+		cfg.User, cfg.Password, cfg.Database = name, password, database
 		return pgx.ConnectConfig(ctx, cfg)
 	}
-	mustConnect := func(name string) *pgx.Conn {
+	mustConnect := func(name, database string) *pgx.Conn {
 		t.Helper()
-		c, err := connect(name)
+		c, err := connect(name, database)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
-	idle := mustConnect(old)
+	const database = "routegate_conversion_ci"
+	idle := mustConnect(old, "postgres")
 	defer idle.Close(context.Background())
-	transaction := mustConnect(old)
+	transaction := mustConnect(old, database)
 	defer transaction.Close(context.Background())
-	control := mustConnect(other)
+	control := mustConnect(other, database)
 	defer control.Close(context.Background())
 	oldIdent := pgx.Identifier{old}.Sanitize()
+	var roleOID, databaseOID uint32
+	if err := admin.QueryRow(ctx, `SELECT
+ (SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1),
+ (SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())`, old).Scan(&roleOID, &databaseOID); err != nil {
+		t.Fatal(err)
+	}
+	checkFence := func() error {
+		return requireCredentialConversionFence(ctx, admin, roleOID, old, databaseOID, database)
+	}
+	assertFenceError := func(want string) {
+		t.Helper()
+		if err := checkFence(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected fence refusal containing %q, got %v", want, err)
+		}
+	}
+	assertFenceError("still allows login")
+	if err := requireCredentialConversionFence(ctx, control, roleOID, old, databaseOID, database); err == nil ||
+		!strings.Contains(err.Error(), "cluster-wide session visibility") {
+		t.Fatalf("ordinary login could certify cluster session visibility: %v", err)
+	}
+	if err := requireCredentialConversionFence(ctx, admin, roleOID, old, databaseOID, "postgres"); err == nil ||
+		!strings.Contains(err.Error(), "not on the pinned database") {
+		t.Fatalf("mismatched database accepted: %v", err)
+	}
+	if err := requireCredentialConversionFence(ctx, admin, roleOID, other, databaseOID, database); err == nil ||
+		!strings.Contains(err.Error(), "identity missing or changed") {
+		t.Fatalf("mismatched role accepted: %v", err)
+	}
 
 	// An uncommitted or rolled-back NOLOGIN is not an admission fence.
 	exec(admin, "BEGIN")
 	exec(admin, "ALTER ROLE "+oldIdent+" NOLOGIN")
-	beforeCommit := mustConnect(old)
+	assertFenceError("requires an idle administrative connection")
+	beforeCommit := mustConnect(old, database)
 	beforeCommit.Close(ctx)
 	exec(admin, "ROLLBACK")
-	afterRollback := mustConnect(old)
+	afterRollback := mustConnect(old, database)
 	afterRollback.Close(ctx)
 
 	// Hold actual transactional work: termination must roll it back. TEMP objects
@@ -105,7 +136,7 @@ func TestCredentialConversionSessionFence(t *testing.T) {
 
 	denied := func() {
 		t.Helper()
-		c, err := connect(old)
+		c, err := connect(old, database)
 		if c != nil {
 			c.Close(ctx)
 		}
@@ -129,6 +160,7 @@ func TestCredentialConversionSessionFence(t *testing.T) {
 	admin = reconnected
 	t.Cleanup(func() { _ = reconnected.Close(context.Background()) })
 	denied()
+	assertFenceError("still has 2 sessions")
 	var login bool
 	if err := admin.QueryRow(ctx, "SELECT rolcanlogin FROM pg_roles WHERE rolname=$1", old).Scan(&login); err != nil || login {
 		t.Fatalf("NOLOGIN did not persist: login=%v err=%v", login, err)
@@ -178,13 +210,42 @@ func TestCredentialConversionSessionFence(t *testing.T) {
 	}
 	denied()
 	exec(control, "SELECT 1")
-	freshControl := mustConnect(other)
+	freshControl := mustConnect(other, database)
 	freshControl.Close(ctx)
 	t.Log("old backends exited and released transaction lock; unrelated login and session survive")
+	if err := checkFence(); err != nil {
+		t.Fatalf("drained old login did not pass fence: %v", err)
+	}
+
+	// A prepared transaction owned by the control login still blocks recovery
+	// if it belongs to the target database, even with no old sessions left.
+	prepared := "'rg140_fence_" + suffix + "'"
+	exec(control, "BEGIN")
+	exec(control, "SELECT 1")
+	exec(control, "PREPARE TRANSACTION "+prepared)
+	preparedCleared := false
+	defer func() {
+		if preparedCleared {
+			return
+		}
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		if _, err := admin.Exec(cleanup, "ROLLBACK PREPARED "+prepared); err != nil {
+			t.Errorf("remove disposable prepared transaction: %v", err)
+		}
+	}()
+	if err := checkFence(); !errors.Is(err, ErrCredentialConversionPrepared) {
+		t.Fatalf("alternate owner's prepared transaction accepted: %v", err)
+	}
+	exec(control, "ROLLBACK PREPARED "+prepared)
+	preparedCleared = true
 
 	// Boundary counterexample: NOLOGIN does not revoke membership/SET ROLE.
 	// A usesysid scan alone cannot discover this alternate authenticated identity.
 	exec(admin, "GRANT "+oldIdent+" TO "+pgx.Identifier{other}.Sanitize())
+	if err := checkFence(); !errors.Is(err, ErrCredentialConversionMembers) {
+		t.Fatalf("incoming membership accepted: %v", err)
+	}
 	exec(control, "SET ROLE "+oldIdent)
 	var effective, session string
 	if err := control.QueryRow(ctx, "SELECT current_user, session_user").Scan(&effective, &session); err != nil || effective != old || session != other {
@@ -193,4 +254,8 @@ func TestCredentialConversionSessionFence(t *testing.T) {
 	exec(control, "RESET ROLE")
 	exec(admin, "REVOKE "+oldIdent+" FROM "+pgx.Identifier{other}.Sanitize())
 	t.Log("NOLOGIN is not an authority fence: another login with membership can SET ROLE")
+	if err := checkFence(); err != nil {
+		t.Fatalf("clean fence did not pass after membership and prepared transaction cleared: %v", err)
+	}
+	t.Log("read-only fence verified committed NOLOGIN, pinned identities, session drain, memberships and prepared transactions")
 }

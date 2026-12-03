@@ -1,4 +1,4 @@
-"""Unwired first-publication primitive, not an installation/conversion command.
+"""Unwired credential conversion state primitives.
 
 Caller must validate credentials, effective service configuration and binary,
 stop services, and hold the host transaction lock before using this primitive.
@@ -14,6 +14,7 @@ import stat
 
 DIRECTORY = 'routegate-credential-mode'
 PENDING = 'conversion.pending'
+PIN = 'restore.pin'
 FORMAT = re.compile(rb'FORMAT_VERSION=1\nMODE=external\nENV_SHA256=[a-f0-9]{64}\nUNIT_SHA256=[a-f0-9]{64}\nBINARY_SHA256=[a-f0-9]{64}\n')
 
 
@@ -64,6 +65,59 @@ def require_idle_manager_account(proc=Path('/proc')):
         raise PermissionError('cannot inspect PID 1 in host process view')
 
 
+def _require_trusted_parent(parent_fd):
+    if os.geteuid() != 0:
+        raise PermissionError('root required')
+    parent = os.fstat(parent_fd)
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+        raise PermissionError('unsafe parent descriptor')
+
+
+def _open_private_directory(parent_fd, name):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    info = os.fstat(fd)
+    if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        os.close(fd)
+        raise PermissionError(f'unsafe conversion directory: {name}')
+    return fd
+
+
+def read_pending_pin(parent_fd):
+    """Read the exact first-publication state under the caller's host lock.
+
+    The caller still has to compare the pin with the installed executable and
+    effective service configuration. This function leaves the latch intact.
+    """
+    _require_trusted_parent(parent_fd)
+    directory_fd = _open_private_directory(parent_fd, DIRECTORY)
+    try:
+        if set(os.listdir(directory_fd)) != {PENDING, PIN}:
+            raise ValueError('expected only pending marker and published pin')
+        marker_fd = _open_private_directory(directory_fd, PENDING)
+        try:
+            if os.listdir(marker_fd):
+                raise ValueError('pending marker directory must be empty')
+        finally:
+            os.close(marker_fd)
+
+        inode = os.open(PIN, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory_fd)
+        try:
+            info = os.fstat(inode)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+                    stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                raise PermissionError('unsafe published pin')
+            # Open the inspected inode after excluding symlinks, devices and FIFOs.
+            with open(f'/proc/self/fd/{inode}', 'rb') as stream:
+                payload = stream.read(512)
+            if FORMAT.fullmatch(payload) is None:
+                raise ValueError('invalid pin bytes')
+            return payload
+        finally:
+            os.close(inode)
+    finally:
+        os.close(directory_fd)
+
+
 def publish_first_pin(parent_fd, payload, *, manager_binary='/usr/local/bin/routegate-manager'):
     """Publish once; never adopt, overwrite, rotate or remove an existing latch.
 
@@ -74,11 +128,7 @@ def publish_first_pin(parent_fd, payload, *, manager_binary='/usr/local/bin/rout
     must not start services after any error or blindly retry by deleting state.
     The caller must keep the approved installed binary and its ancestors stable.
     """
-    if os.geteuid() != 0:
-        raise PermissionError('root required')
-    parent = os.fstat(parent_fd)
-    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
-        raise PermissionError('unsafe parent descriptor')
+    _require_trusted_parent(parent_fd)
     if not isinstance(payload, bytes) or FORMAT.fullmatch(payload) is None:
         raise ValueError('invalid pin bytes')
     # Pin the inode without opening a device or following a final symlink.
@@ -129,7 +179,7 @@ def _publish_locked(parent_fd, payload):
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.rename('pending.pin', 'restore.pin', src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.rename('pending.pin', PIN, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
         os.fsync(directory_fd)
     finally:
         os.close(directory_fd)

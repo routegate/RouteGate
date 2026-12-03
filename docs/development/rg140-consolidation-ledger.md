@@ -29,7 +29,7 @@ The PRs form a dependency chain. #642 feeds #643, #648 feeds #649, and #653 feed
 | #687 | Reuses the isolated session rehearsal. Committed `NOLOGIN` rejects a new connection but leaves an existing session alive. The fixture drains only the old role's sessions and verifies the control login stays connected. |
 | #688 | Reuses the SELECT-only check for incoming memberships, including indirect membership. The check validates the pinned role OID and name. |
 | #689 and #692 | Reuses the SELECT-only check for prepared transactions, including alternate owners in the target database and the old role in other databases. Both the role and database identity are pinned. |
-| #677–#680 | Startup latch and durable publication remain design sources. The current startup guards check runtime role privileges, migration mode and schema readiness. They do not coordinate interrupted host conversion or fence older binaries. |
+| #677–#680 | The startup latch and durable publication are consolidated below. Coordinating interrupted host conversion and fencing older binaries remain open. |
 
 The CI rehearsal uses a separate disposable PostgreSQL 16 container with prepared transactions enabled. The checks have no installer or Manager startup caller and make no changes to schema 170. Before enabling a legacy conversion, admission, session drain and catalog checks must be serialized under one host operation. Commit the login restriction before draining sessions, and preserve recovery state across process loss.
 
@@ -48,6 +48,35 @@ The first-publication primitive from #661 and #678–#680 persists `conversion.p
 CI exercises the historical durability and process-exclusion tests against the consolidated Manager. It also tests interruption just after syncing the pending directory, and checks the published state against the consolidated rollback entry points. Both Manager publication scripts leave services stopped when conversion state appears during an interrupted update.
 
 The publisher is a library for a future conversion workflow. It has no installer entry point. The corresponding workflow must hold the host lock and finish database admission, session drain and verification before any recovery procedure clears pending state.
+
+## Interrupted credential conversion recovery checks — 3 December 2026
+
+Recovery has two read-only checks. The pending-state reader uses the same exact
+pin format as the writer. It requires a root-owned private directory containing
+only an empty private pending marker and a root-owned single-link pin with mode
+0600. It rejects incomplete publication, symlinks, unsafe permissions and
+unexpected entries without changing the latch. Valid pin syntax alone does not
+establish that the installed files or effective unit match the stored digests.
+
+The PostgreSQL check reuses the existing membership and prepared-transaction
+checks in a read-only transaction. It requires a dedicated idle connection to
+the pinned database with cluster-wide session visibility. It verifies the old
+role by name and OID, committed NOLOGIN and zero remaining sessions for its OID
+across databases. The disposable rehearsal keeps an old session open in a
+second database and verifies that a prepared transaction owned by an alternate
+login in the target database still blocks recovery.
+
+| Condition before releasing the latch | Required evidence |
+| --- | --- |
+| Host exclusion | Hold the shared host lock, keep services stopped and exclude older Manager binaries that do not check the latch. |
+| Interrupted publication | Verify the pending record and revalidate the installed executable, protected environment and effective systemd unit against the pin. |
+| Old PostgreSQL identity | Independently identify the intended cluster, database and old role. Commit NOLOGIN, drain sessions, check incoming memberships and prepared transactions, and exclude concurrent administrative changes. OIDs alone do not identify a cluster. |
+| External Manager admission | Validate connection with the intended restricted runtime login, its grants and the exact migration journal. Establish how to check readiness without bypassing the startup latch. |
+| Final startup state | Give Manager directory traversal without read access to pin contents. The current 0700 directory blocks an unprivileged Manager even after removal of the pending marker. Test the transition and crash recovery before wiring any removal. |
+
+These checks have no recovery command or installer caller. They neither clear
+the pending marker nor alter the marker directory or PostgreSQL roles. Ordinary
+rollback still withholds recovery whenever the conversion directory exists.
 
 ## Host lock consolidation — 3 December 2026
 

@@ -55,6 +55,7 @@ class PinWriterTests(unittest.TestCase):
         self.publish(self.fd, PAYLOAD)
         pin = self.directory / 'restore.pin'
         self.assertEqual(pin.read_bytes(), PAYLOAD)
+        self.assertEqual(writer.read_pending_pin(self.fd), PAYLOAD)
         self.assertEqual(pin.stat().st_mode & 0o777, 0o600)
         self.assertEqual(pin.stat().st_nlink, 1)
         self.assertEqual(pin.stat().st_uid, 0)
@@ -63,6 +64,56 @@ class PinWriterTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.publish(self.fd, PAYLOAD.replace(b'a'*64, b'd'*64))
         self.assertEqual(pin.read_bytes(), PAYLOAD)
+
+    def test_pending_reader_refuses_interrupted_or_untrusted_layout(self):
+        with self.assertRaises(FileNotFoundError):
+            writer.read_pending_pin(self.fd)
+        self.publish(self.fd, PAYLOAD)
+        pin = self.directory / 'restore.pin'
+        pending = self.directory / writer.PENDING
+        pending.rmdir()
+        with self.assertRaisesRegex(ValueError, 'expected only'):
+            writer.read_pending_pin(self.fd)
+        pending.symlink_to(self.root)
+        with self.assertRaises(OSError):
+            writer.read_pending_pin(self.fd)
+        pending.unlink()
+        pending.mkdir(0o700)
+        unknown = pending / 'unknown'
+        unknown.touch()
+        with self.assertRaisesRegex(ValueError, 'must be empty'):
+            writer.read_pending_pin(self.fd)
+        unknown.unlink()
+        pin.rename(self.directory / 'pending.pin')
+        with self.assertRaisesRegex(ValueError, 'expected only'):
+            writer.read_pending_pin(self.fd)
+        (self.directory / 'pending.pin').rename(pin)
+        self.directory.chmod(0o711)
+        with self.assertRaisesRegex(PermissionError, 'unsafe conversion directory'):
+            writer.read_pending_pin(self.fd)
+
+    def test_pending_reader_refuses_unsafe_pin_and_noncanonical_bytes(self):
+        self.publish(self.fd, PAYLOAD)
+        pin = self.directory / 'restore.pin'
+        outside = self.root / 'other-pin'
+        os.link(pin, outside)
+        with self.assertRaisesRegex(PermissionError, 'unsafe published pin'):
+            writer.read_pending_pin(self.fd)
+        pin.unlink()
+        pin.symlink_to(outside)
+        with self.assertRaisesRegex(PermissionError, 'unsafe published pin'):
+            writer.read_pending_pin(self.fd)
+        pin.unlink()
+        outside.rename(pin)
+        pin.chmod(0o644)
+        with self.assertRaisesRegex(PermissionError, 'unsafe published pin'):
+            writer.read_pending_pin(self.fd)
+        pin.chmod(0o600)
+        for payload in (PAYLOAD[:-1], PAYLOAD+b'\0', PAYLOAD+b'\n', PAYLOAD*100):
+            with self.subTest(size=len(payload)), self.assertRaisesRegex(ValueError, 'invalid pin bytes'):
+                pin.write_bytes(payload)
+                writer.read_pending_pin(self.fd)
+        self.assertTrue((self.directory / writer.PENDING).is_dir())
 
     def test_pending_intent_precedes_pin_publication(self):
         real_fsync = os.fsync
