@@ -22,6 +22,17 @@ The four shell suites covering shared rollback and Manager publication passed lo
 
 The PRs form a dependency chain. #642 feeds #643, #648 feeds #649, and #653 feeds #654. Review downstream changes before retiring those branches.
 
+## PostgreSQL credential conversion review — 3 December 2026
+
+| Historical source | Consolidated status |
+| --- | --- |
+| #687 | Reuses the isolated session rehearsal. Committed `NOLOGIN` rejects a new connection but leaves an existing session alive. The fixture drains only the old role's sessions and verifies the control login stays connected. |
+| #688 | Reuses the SELECT-only check for incoming memberships, including indirect membership. The check validates the pinned role OID and name. |
+| #689 and #692 | Reuses the SELECT-only check for prepared transactions, including alternate owners in the target database and the old role in other databases. Both the role and database identity are pinned. |
+| #677–#680 | Startup latch and durable publication remain design sources. The current startup guards check runtime role privileges, migration mode and schema readiness. They do not coordinate interrupted host conversion or fence older binaries. |
+
+The CI rehearsal uses a separate disposable PostgreSQL 16 container with prepared transactions enabled. The checks have no installer or Manager startup caller and make no changes to schema 170. Before enabling a legacy conversion, admission, session drain and catalog checks must be serialized under one host operation. Commit the login restriction before draining sessions, and preserve recovery state across process loss.
+
 ## Host lock consolidation — 3 December 2026
 
 The install, update, recovery, Manager publication, production-like rollback cycle, and Agent repair entry points now serialize on `/run/lock/routegate-update.lock`. Installer and recovery keep their existing operation locks for compatibility with older tools and take them after the shared lock. The rollback cycle keeps its outer workflow lock and holds the shared lock across both deploys and all validations. Nested deploy and down-migration commands use the same inherited descriptor and reject a missing or mismatched descriptor.

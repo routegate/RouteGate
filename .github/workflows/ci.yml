@@ -111,6 +111,24 @@ jobs:
             "$test_dir/backend.test" -test.run '^TestCredentialRemovalManagerAgentReality$' -test.timeout=120s -test.v)
           # Never upload the private fixture: it contains disposable Reality credentials.
 
+      - name: Rehearse credential conversion against isolated PostgreSQL
+        run: |
+          container=$(docker run --detach --rm --publish 127.0.0.1::5432 \
+            -e POSTGRES_DB=routegate_conversion_ci -e POSTGRES_USER=routegate \
+            -e POSTGRES_PASSWORD=disposable-conversion-only \
+            -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \
+            postgres:16 -c max_prepared_transactions=8)
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..40}; do
+            if docker exec "$container" pg_isready -h 127.0.0.1 -U routegate -d routegate_conversion_ci; then break; fi
+            sleep 1
+          done
+          docker exec "$container" pg_isready -h 127.0.0.1 -U routegate -d routegate_conversion_ci
+          endpoint=$(docker port "$container" 5432/tcp)
+          [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          ROUTEGATE_TEST_CREDENTIAL_CONVERSION_DATABASE_URL="postgres://routegate:disposable-conversion-only@$endpoint/routegate_conversion_ci?sslmode=disable" \
+            go test ./internal/db -run '^TestCredentialConversion(SessionFence|MembershipPreflight|PreparedPreflight)$' -count=1 -timeout=120s -v
+
       - name: Verify immutable RG-140 job ID binding under real PostgreSQL
         run: |
           go test ./internal/db -run '^TestRevocation(PreparedIDBindingIsStableAndNonExecutable|BindingRefusesDirectIdentityForgery)$' -count=1 -timeout=120s -v
