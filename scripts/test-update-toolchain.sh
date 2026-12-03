@@ -117,6 +117,8 @@ make_transaction_bundle() {
 ROUTEGATE_MAINTENANCE_DISPATCH_FIXTURE = ${label@Q}
 EOF_MAINTENANCE_DISPATCH
   chmod 0755 "$stage/tools/routegate-maintenance-dispatch.py"
+  printf 'credential-recovery-%s\n' "$label" >"$stage/tools/routegate-credential-recovery"
+  chmod 0755 "$stage/tools/routegate-credential-recovery"
 
   cat >"$stage/metadata/manifest.env" <<EOF_MANIFEST
 FORMAT_VERSION=1
@@ -349,6 +351,7 @@ test_transaction_promotes_toolchain_after_vpn_health() {
   assert_file_contains "$root/usr/local/lib/routegate/update/routegate-update-verified.sh" 'verified-success'
   assert_file_contains "$root/usr/local/lib/routegate/update/routegate-update-dispatch.py" 'success'
   [[ -x "$root/usr/local/sbin/routegate-update" ]] || fail "successful transaction did not install updater entrypoint"
+  [[ ! -e "$root/usr/local/sbin/routegate-credential-recovery" ]] || fail "VPN-only transaction installed a Manager recovery command"
   [[ ! -e "$root/etc/systemd/system/routegate-update-dispatch.socket" ]] || fail "VPN-only transaction installed Manager-facing dispatch socket"
   [[ ! -e "$root/etc/systemd/system/routegate-update-dispatch@.service" ]] || fail "VPN-only transaction installed Manager-facing dispatch service"
   [[ ! -e "$root/etc/systemd/system/routegate-maintenance-dispatch.socket" ]] || fail "VPN-only transaction installed Manager-facing maintenance socket"
@@ -366,6 +369,7 @@ test_management_transaction_promotes_dispatch_units() {
   run_management_transaction "$root" "$bundle" "$backups" "$stubs" >/dev/null
 
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-management-new'
+  assert_file_contains "$root/usr/local/sbin/routegate-credential-recovery" 'credential-recovery-management-new'
   assert_file_contains "$root/etc/systemd/system/routegate-update-dispatch.socket" 'management-new'
   assert_file_contains "$root/etc/systemd/system/routegate-update-dispatch@.service" 'management-new'
   assert_file_contains "$root/etc/systemd/system/routegate-maintenance-dispatch.socket" 'management-new'
@@ -386,12 +390,14 @@ test_management_transaction_restores_dispatch_units_on_toolchain_validation_fail
   run_management_transaction "$root" "$trusted_bundle" "$TMP_DIR/management-trusted-backups" "$stubs" >/dev/null
   assert_file_contains "$root/etc/systemd/system/routegate-update-dispatch.socket" 'trusted'
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-trusted'
+  assert_file_contains "$root/usr/local/sbin/routegate-credential-recovery" 'credential-recovery-trusted'
 
   if run_management_transaction "$root" "$broken_bundle" "$TMP_DIR/management-broken-backups" "$stubs" >/dev/null 2>&1; then
     fail "Management transaction with invalid promoted toolchain unexpectedly succeeded"
   fi
 
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-trusted'
+  assert_file_contains "$root/usr/local/sbin/routegate-credential-recovery" 'credential-recovery-trusted'
   assert_file_contains "$root/etc/systemd/system/routegate-update-dispatch.socket" 'trusted'
   assert_file_contains "$root/etc/systemd/system/routegate-update-dispatch@.service" 'trusted'
   assert_file_contains "$root/usr/local/lib/routegate/update/routegate-update-dispatch.py" 'trusted'
@@ -414,7 +420,8 @@ test_management_transaction_restores_legacy_update_only_boundary() {
   sudo rm -f \
     "$root/etc/systemd/system/routegate-maintenance-dispatch.socket" \
     "$root/etc/systemd/system/routegate-maintenance-dispatch@.service" \
-    "$root/usr/local/lib/routegate/update/routegate-maintenance-dispatch.py"
+    "$root/usr/local/lib/routegate/update/routegate-maintenance-dispatch.py" \
+    "$root/usr/local/sbin/routegate-credential-recovery"
 
   if run_management_transaction "$root" "$broken_bundle" "$TMP_DIR/management-legacy-broken-backups" "$stubs" >/dev/null 2>&1; then
     fail "Management transaction with legacy update-only boundary unexpectedly succeeded"
@@ -426,6 +433,8 @@ test_management_transaction_restores_legacy_update_only_boundary() {
     || fail "legacy update-only rollback retained the new maintenance socket"
   [[ ! -e "$root/usr/local/lib/routegate/update/routegate-maintenance-dispatch.py" ]] \
     || fail "legacy update-only rollback retained the new maintenance dispatcher"
+  [[ ! -e "$root/usr/local/sbin/routegate-credential-recovery" ]] \
+    || fail "legacy rollback retained the new recovery command"
 }
 
 test_transaction_rolls_back_platform_and_absent_toolchain_on_validation_failure() {

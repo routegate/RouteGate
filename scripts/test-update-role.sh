@@ -479,6 +479,61 @@ test_rollback_failure_is_reported_after_best_effort_restore() {
   RG_UPDATE_ROOT=""
 }
 
+test_credential_recovery_tool_round_trip() (
+  local role prior root work backup tool candidate db_url
+  curl() { return 0; }
+  for role in management hybrid vpn; do
+    for prior in absent present; do
+      root="$TMP_DIR/recovery-tool-$role-$prior"
+      work="$root/candidate"
+      backup="$root/backups/snapshot"
+      tool="$root/usr/local/sbin/routegate-credential-recovery"
+      candidate="$work/tools/routegate-credential-recovery"
+      [[ $role == vpn ]] || populate_management "$root"
+      [[ $role == management ]] || populate_vpn "$root"
+      make_work_dir "$work"
+      mkdir -p "$(dirname "$candidate")" "$(dirname "$tool")"
+      printf 'candidate recovery\n' >"$candidate"
+      chmod 0755 "$candidate"
+      if [[ $prior == present ]]; then
+        printf 'original recovery\n' >"$tool"
+        chmod 0755 "$tool"
+      fi
+      RG_UPDATE_ROOT=$root
+      db_url=postgres://routegate:test@127.0.0.1/routegate
+      rg_update_create_role_backup "$role" "$backup" "$db_url"
+      rg_update_apply_role_files "$role" "$work"
+      if [[ $role == vpn ]]; then
+        [[ ! -e "$backup/credential-recovery.state" ]] || fail "VPN update captured a Manager tool"
+      else
+        assert_file_content "$backup/credential-recovery.state" "$prior"
+        assert_file_content "$tool" 'candidate recovery'
+        [[ -x "$tool" ]] || fail "updater installed a non-executable recovery tool"
+      fi
+      if [[ $role == hybrid && $prior == present ]]; then
+        # A candidate from before the tool existed must only remove the
+        # active entry. The transactional backup must still restore it.
+        rm "$candidate"
+        rg_update_apply_role_files "$role" "$work"
+        [[ ! -e "$tool" ]] || fail "legacy candidate retained a newer recovery tool"
+        mv "$backup/routegate-credential-recovery" "$backup/held-recovery"
+        (
+          pg_restore() { touch "$root/unexpected-db-restore"; return 1; }
+          ! rg_update_restore_role_backup "$role" "$backup" "$db_url" 1
+        ) || fail "corrupt recovery tool backup was accepted"
+        [[ ! -e "$root/unexpected-db-restore" ]] || fail "DB changed before recovery backup validation"
+        mv "$backup/held-recovery" "$backup/routegate-credential-recovery"
+      fi
+      rg_update_restore_role_backup "$role" "$backup" "$db_url"
+      if [[ $prior == present ]]; then
+        assert_file_content "$tool" 'original recovery'
+      else
+        [[ ! -e "$tool" ]] || fail "rollback did not restore previous absence of recovery command"
+      fi
+    done
+  done
+)
+
 test_management_apply_preserves_bootstrap() {
   local root="$TMP_DIR/management-bootstrap"
   local work="$TMP_DIR/management-bootstrap-work"
@@ -515,6 +570,7 @@ test_runtime_verifier_invocation
 test_external_migration_before_start
 test_management_round_trip
 test_management_apply_preserves_bootstrap
+test_credential_recovery_tool_round_trip
 test_vpn_round_trip
 test_backup_failure_propagates
 test_rollback_failure_is_reported_after_best_effort_restore

@@ -198,6 +198,29 @@ remain NOLOGIN.
 This is an isolated acceptance test for manual recovery from a pinned state.
 The regular installer and updater have no new automatic conversion step.
 
+## Credential recovery command in platform updates — 3 December 2026
+
+The role-aware updater installs the recovery command from the verified
+bundle on Management and Hybrid nodes. Manager tooling shares the same
+snapshot and restore code: the backup records which executables existed
+before the update. Rollback restores the previous bytes of an existing
+command or removes the new command if the old installation lacked it. A
+legacy candidate bundle without the command removes the active copy. VPN
+nodes leave this Manager command outside their update scope.
+
+An existing updater applies a bundle before promoting its replacement
+scripts. The first update from a toolchain that predates this change promotes
+the new updater. Reapplying the same verified bundle with the promoted
+updater delivers the command.
+
+The updater checks the optional file during bundle verification, and checks
+the Manager tool backup before restoring PostgreSQL. New tool files are
+staged beside their destination and published by rename. CI covers both
+previous states on Management and Hybrid and confirms the command is
+untouched on VPN nodes. The published-release SIGTERM rehearsal also checks
+that a real Hybrid rollback removes the candidate command while restoring
+the previous Manager, Agent and PostgreSQL schema.
+
 ## Host lock consolidation — 3 December 2026
 
 The install, update, recovery, Manager publication, production-like rollback cycle, and Agent repair entry points now serialize on `/run/lock/routegate-update.lock`. Installer and recovery keep their existing operation locks for compatibility with older tools and take them after the shared lock. The rollback cycle keeps its outer workflow lock and holds the shared lock across both deploys and all validations. Nested deploy and down-migration commands use the same inherited descriptor and reject a missing or mismatched descriptor.

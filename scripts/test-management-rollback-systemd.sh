@@ -184,11 +184,15 @@ if [[ "$role" == release ]]; then
   published_schema=$9
   candidate_schema=${10}
   candidate_dir="$fixture/candidate"
-  mkdir -p "$candidate_dir"/{manager,frontend,systemd}
+  mkdir -p "$candidate_dir"/{manager,frontend,systemd,tools}
   cp -a "$7/bin" "$candidate_dir/bin"
   cp -a "$script_dir/../backend/migrations" "$candidate_dir/manager/migrations"
   cp "$unit" "$candidate_dir/systemd/routegate-manager.service"
   cp "$agent_unit" "$candidate_dir/systemd/routegate-agent.service"
+  candidate_recovery="$candidate_dir/tools/routegate-credential-recovery"
+  installed_recovery="$root/usr/local/sbin/routegate-credential-recovery"
+  printf '#!/bin/sh\nprintf "credential recovery fixture\\n"\n' >"$candidate_recovery"
+  chmod 0755 "$candidate_recovery"
   upgrade_backup="$fixture/upgrade-backup"
   [[ $(rg_update_read_database_schema "$database_url") == "$published_schema" ]]
   rg_update_create_role_backup hybrid "$upgrade_backup" "$database_url"
@@ -212,6 +216,8 @@ if [[ "$role" == release ]]; then
     set -e
     trap rollback_after_term TERM
     rg_update_apply_role_files hybrid "$candidate_dir"
+    cmp -s "$candidate_recovery" "$installed_recovery"
+    [[ $("$installed_recovery") == 'credential recovery fixture' ]]
     rg_update_start_and_validate_role hybrid "$database_url" "$candidate_schema"
     verify_live_pair "$candidate_dir/bin"
     kill -TERM "$BASHPID"
@@ -220,6 +226,7 @@ if [[ "$role" == release ]]; then
   interrupted_rc=$?
   set -e
   [[ "$interrupted_rc" == 143 ]]
+  [[ ! -e "$installed_recovery" && ! -L "$installed_recovery" ]]
   if flock -n "$RG_UPDATE_LOCK_FILE" true; then
     printf 'Hybrid rollback released its parent host lock prematurely.\n' >&2
     exit 1

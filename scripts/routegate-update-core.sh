@@ -272,6 +272,7 @@ rg_update_verify_and_extract_bundle() {
     }
   done
   rg_update_candidate_toolchain_complete "$work_dir" || return 1
+  rg_update_validate_credential_recovery_candidate "$work_dir" || return 1
 
   rg_update_read_bundle_metadata \
     "$work_dir/metadata/manifest.env" \
@@ -572,44 +573,93 @@ rg_update_verify_restored_runtime() (
   env -i PATH=/usr/bin:/bin ROUTEGATE_DATABASE_URL="$url" "$binary" --check-runtime
 )
 
-# Capture absence explicitly so restoring a legacy installation removes the new
-# migrator. A declared-present file must never silently become an absent file.
-rg_update_backup_migrator() {
-  local backup_dir=$1 binary
-  binary=$(rg_update_path /usr/local/bin/routegate-migrate) || return 1
-  if [[ -e "$binary" || -L "$binary" ]]; then
-    [[ -f "$binary" && ! -L "$binary" && -s "$binary" ]] || return 1
-    cp -p "$binary" "$backup_dir/routegate-migrate" || return 1
-    printf 'present\n' >"$backup_dir/migrator.state" || return 1
+# Optional files record absence explicitly so rollback cannot retain a newer
+# executable. Backups issued before a component existed imply absence.
+rg_update_backup_optional_file() {
+  local backup_dir=$1 path=$2 marker=$3 file entry
+  file=$(rg_update_path "$path") || return 1
+  entry="$backup_dir/${path##*/}"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && -s "$file" ]] || return 1
+    cp -p "$file" "$entry" || return 1
+    printf 'present\n' >"$backup_dir/$marker" || return 1
   else
-    printf 'absent\n' >"$backup_dir/migrator.state" || return 1
+    printf 'absent\n' >"$backup_dir/$marker" || return 1
   fi
 }
 
-rg_update_validate_migrator_backup() {
-  local backup_dir=$1 state=absent
-  if [[ -e "$backup_dir/migrator.state" || -L "$backup_dir/migrator.state" ]]; then
-    [[ -f "$backup_dir/migrator.state" && ! -L "$backup_dir/migrator.state" ]] || return 1
-    state=$(cat "$backup_dir/migrator.state") || return 1
+rg_update_validate_optional_file_backup() {
+  local backup_dir=$1 name=$2 marker=$3 state=absent
+  if [[ -e "$backup_dir/$marker" || -L "$backup_dir/$marker" ]]; then
+    [[ -f "$backup_dir/$marker" && ! -L "$backup_dir/$marker" ]] || return 1
+    state=$(cat "$backup_dir/$marker") || return 1
   fi
   case "$state" in
-    present) [[ -f "$backup_dir/routegate-migrate" && ! -L "$backup_dir/routegate-migrate" && -s "$backup_dir/routegate-migrate" ]] ;;
-    absent) [[ ! -e "$backup_dir/routegate-migrate" && ! -L "$backup_dir/routegate-migrate" ]] ;;
+    present) [[ -f "$backup_dir/$name" && ! -L "$backup_dir/$name" && -s "$backup_dir/$name" ]] ;;
+    absent) [[ ! -e "$backup_dir/$name" && ! -L "$backup_dir/$name" ]] ;;
     *) return 1 ;;
   esac
 }
 
-rg_update_restore_migrator() {
-  local backup_dir=$1 binary
-  rg_update_validate_migrator_backup "$backup_dir" || return 1
-  binary=$(rg_update_path /usr/local/bin/routegate-migrate) || return 1
-  [[ ! -L "$binary" ]] || return 1
-  if [[ -f "$backup_dir/routegate-migrate" ]]; then
-    install -m 0755 "$backup_dir/routegate-migrate" "$binary" || return 1
-  else
-    # Old backups predate this binary; do not leave a newer migration executable.
-    rm -f -- "$binary" || return 1
+rg_update_install_optional_executable() {
+  local source=$1 target=$2 parent staged
+  parent=$(dirname "$target") || return 1
+  [[ ! -L "$parent" && ! -L "$target" && ( ! -e "$target" || -f "$target" ) ]] || return 1
+  if [[ ! -e "$source" && ! -L "$source" ]]; then
+    rm -f -- "$target" || return 1
+    return 0
   fi
+  [[ -f "$source" && ! -L "$source" && -s "$source" ]] || return 1
+  if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+    install -d -m 0755 "$parent" || return 1
+  fi
+  [[ -d "$parent" && ! -L "$parent" ]] || return 1
+  staged=$(mktemp "$parent/.$(basename "$target").XXXXXX") || return 1
+  if ! install -m 0755 -- "$source" "$staged" || ! mv -fT -- "$staged" "$target"; then
+    rm -f -- "$staged"
+    return 1
+  fi
+  return 0
+}
+
+rg_update_backup_manager_tools() {
+  local backup_dir=$1
+  rg_update_backup_optional_file "$backup_dir" /usr/local/bin/routegate-migrate migrator.state || return 1
+  rg_update_backup_optional_file "$backup_dir" /usr/local/sbin/routegate-credential-recovery credential-recovery.state
+}
+
+rg_update_validate_migrator_backup() {
+  rg_update_validate_optional_file_backup "$1" routegate-migrate migrator.state
+}
+
+rg_update_validate_manager_tools_backup() {
+  rg_update_validate_migrator_backup "$1" || return 1
+  rg_update_validate_optional_file_backup "$1" routegate-credential-recovery credential-recovery.state
+}
+
+rg_update_restore_manager_tools() {
+  local backup_dir=$1 migrator recovery
+  rg_update_validate_manager_tools_backup "$backup_dir" || return 1
+  migrator=$(rg_update_path /usr/local/bin/routegate-migrate) || return 1
+  recovery=$(rg_update_path /usr/local/sbin/routegate-credential-recovery) || return 1
+  rg_update_install_optional_executable "$backup_dir/routegate-migrate" "$migrator" || return 1
+  rg_update_install_optional_executable "$backup_dir/routegate-credential-recovery" "$recovery"
+}
+
+rg_update_validate_credential_recovery_candidate() {
+  local source=$1/tools/routegate-credential-recovery
+  [[ -e "$source" || -L "$source" ]] || return 0
+  [[ -f "$source" && ! -L "$source" && -s "$source" && -x "$source" ]] || {
+    rg_update_die "invalid credential recovery executable in release bundle"
+    return 1
+  }
+}
+
+rg_update_apply_credential_recovery() {
+  local work_dir=$1 target
+  rg_update_validate_credential_recovery_candidate "$work_dir" || return 1
+  target=$(rg_update_path /usr/local/sbin/routegate-credential-recovery) || return 1
+  rg_update_install_optional_executable "$work_dir/tools/routegate-credential-recovery" "$target"
 }
 
 rg_update_create_backup() {
@@ -642,7 +692,7 @@ rg_update_create_backup() {
   manager_env=$(rg_update_path /etc/routegate/manager.env) || return 1
 
   cp -a "$manager_bin" "$backup_dir/routegate-manager" || return 1
-  rg_update_backup_migrator "$backup_dir" || return 1
+  rg_update_backup_manager_tools "$backup_dir" || return 1
   cp -a "$agent_bin" "$backup_dir/routegate-agent" || return 1
   cp -a "$manager_unit" "$backup_dir/routegate-manager.service" || return 1
   cp -a "$agent_unit" "$backup_dir/routegate-agent.service" || return 1
@@ -677,6 +727,7 @@ rg_update_apply_platform_files() {
   systemctl stop "$RG_UPDATE_MANAGER_SERVICE" || return 1
   install -m 0755 "$work_dir/bin/routegate-manager" "$manager_bin" || return 1
   install -m 0755 "$work_dir/bin/routegate-migrate" "$(rg_update_path /usr/local/bin/routegate-migrate)" || return 1
+  rg_update_apply_credential_recovery "$work_dir" || return 1
   install -m 0755 "$work_dir/bin/routegate-agent" "$agent_bin" || return 1
 
   rm -rf "$migrations_dir" || return 1
@@ -984,8 +1035,8 @@ rg_update_restore_backup() {
     return 1
   }
 
-  rg_update_validate_migrator_backup "$backup_dir" || {
-    rg_update_die "migrator backup is incomplete or unsafe"
+  rg_update_validate_manager_tools_backup "$backup_dir" || {
+    rg_update_die "Manager tool backup is incomplete or unsafe"
     return 1
   }
   rg_update_check_manager_restore_mode "$backup_dir" || return 1
@@ -1007,8 +1058,8 @@ rg_update_restore_backup() {
     fi
   fi
 
-  rg_update_restore_migrator "$backup_dir" || {
-    rg_update_die "cannot restore matching migrator; services remain stopped"
+  rg_update_restore_manager_tools "$backup_dir" || {
+    rg_update_die "cannot restore matching Manager tools; services remain stopped"
     return 1
   }
   install -m 0755 "$backup_dir/routegate-manager" "$manager_bin" || rollback_rc=1

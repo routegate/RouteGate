@@ -1213,13 +1213,18 @@ secure_manager_migration_tree() (
   rg_update_secure_manager_migrations "$parent"
 )
 
-install_credential_recovery() {
-  local source=$1/tools/routegate-credential-recovery
+install_credential_recovery() (
+  local source_dir=$1 source library
+  source="$source_dir/tools/routegate-credential-recovery"
   # Previously published bundles do not include this optional command.
   [[ -e "$source" || -L "$source" ]] || return 0
-  [[ -f "$source" && ! -L "$source" && -x "$source" ]] || return 1
-  install -T -m 0755 -o root -g root "$source" /usr/local/sbin/routegate-credential-recovery
-}
+  library="$source_dir/tools/routegate-update-core.sh"
+  [[ -f "$library" && ! -L "$library" ]] || return 1
+  # shellcheck source=scripts/routegate-update-core.sh
+  source "$library"
+  RG_UPDATE_ROOT=""
+  rg_update_apply_credential_recovery "$source_dir"
+)
 
 install_files() {
   local source_dir="$ROUTEGATE_WORK_DIR/extracted"
