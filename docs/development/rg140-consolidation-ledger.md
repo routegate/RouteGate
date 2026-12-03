@@ -163,10 +163,21 @@ re-closing the directory, and a repeat from the still-closed directory. The syst
 substituted with the known stopped-service state. Separate CI tests cover both
 using a real Manager and systemd.
 
-The coordinator is available as a source-level operation. No installer,
-updater or service automatically invokes it. It does not start Manager or
-change any PostgreSQL roles. The caller must keep older Manager binaries
-excluded and serialize administrative changes.
+The release includes the explicit root-only command
+`routegate-credential-recovery`. The installer places it in
+`/usr/local/sbin` when it is present in the verified release bundle. Older
+bundles remain installable. The command reads the independent administrative
+PostgreSQL URL from standard input and acquires the canonical host lock itself.
+From a root shell, redirect a protected file containing the single administrative
+URL into the command.
+
+```bash
+routegate-credential-recovery < /root/routegate-recovery-admin-url
+```
+
+The caller must keep older Manager binaries excluded and serialize database
+administrative changes. A successful command leaves Manager stopped for the
+operator to start and verify.
 
 ## Manager readiness after credential recovery — 3 December 2026
 
@@ -176,9 +187,10 @@ bundle's Manager, migrator, migration catalog and canonical systemd unit onto
 the runner. Only fixture loopback ports are remapped.
 
 The real unit must log a latch refusal with conversion pending. The explicit
-recovery must also refuse while the old database role can log in and leave
-the marker intact. After disabling that login, the operation completes under
-the same host lock. systemd starts and restarts the bundled Manager, which
+recovery command is installed from the archive before the test. It must
+refuse while the host lock is held and while the old database role can log
+in. After disabling that login, the command acquires the host lock and
+completes recovery. systemd starts and restarts the bundled Manager, which
 must answer its HTTP health endpoint as the unprivileged service account
 while PostgreSQL sees the restricted runtime role in use. The old role must
 remain NOLOGIN.

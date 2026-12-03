@@ -14,10 +14,11 @@ cd "$repo"
 unit=routegate-manager.service
 manager=/usr/local/bin/routegate-manager
 migrator=/usr/local/bin/routegate-migrate
+recovery_command=/usr/local/sbin/routegate-credential-recovery
 fragment=/etc/systemd/system/$unit
 state=/var/lib/routegate-credential-mode
 lock=/run/lock/routegate-update.lock
-managed_paths=("$manager" "$migrator" "$fragment" "$state" /etc/routegate /opt/routegate-manager /var/lib/routegate-manager)
+managed_paths=("$manager" "$migrator" "$recovery_command" "$fragment" "$state" /etc/routegate /opt/routegate-manager /var/lib/routegate-manager)
 for path in "${managed_paths[@]}"; do
   if [[ -e "$path" || -L "$path" ]]; then
     printf 'Credential recovery fixture requires a clean host path: %s\n' "$path" >&2
@@ -81,6 +82,12 @@ useradd --system --uid "$fixture_uid" --user-group --no-create-home --home-dir /
 account_created=1
 install -D -m 0755 "$bundle/bin/routegate-manager" "$manager"
 install -D -m 0755 "$bundle/bin/routegate-migrate" "$migrator"
+(
+  # shellcheck source=install.sh
+  source "$repo/install.sh"
+  install_credential_recovery "$bundle"
+)
+[[ $(stat -c '%u:%a' "$recovery_command") == 0:755 ]]
 install -D -m 0644 "$bundle/systemd/$unit" "$fragment"
 install -d -m 0755 /opt/routegate-manager/migrations /etc/routegate
 install -m 0644 "$bundle"/manager/migrations/*.sql /opt/routegate-manager/migrations/
@@ -142,33 +149,28 @@ systemctl reset-failed "$unit" >/dev/null 2>&1 || true
 [[ $found_latch_failure == 1 ]] || { printf 'Pending Manager startup did not report its latch refusal.\n' >&2; exit 1; }
 printf 'systemd Manager startup reached the pending conversion latch and was refused.\n'
 
-complete_conversion() {
-  ROUTEGATE_TEST_ADMIN_URL="postgres://postgres:disposable-ci-only@127.0.0.1:$database_port/routegate?sslmode=disable" \
-    PYTHONDONTWRITEBYTECODE=1 python3 - "$1" <<'PY'
-import os
-import sys
+complete_conversion() (
+  # Run outside the checkout to exercise the installed, isolated archive.
+  cd "$work"
+  printf 'postgres://postgres:disposable-ci-only@127.0.0.1:%s/routegate?sslmode=disable\n' "$database_port" |
+    "$recovery_command"
+)
 
-from scripts.rg140_credential_recovery import complete_pending_conversion
+if complete_conversion >"$work/response" 2>&1; then
+  printf 'Installed command ignored the held RouteGate host lock.\n' >&2
+  exit 1
+fi
+grep -Fq 'holds the update lock' "$work/response"
+exec 8>&-
 
-root = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
-try:
-    try:
-        complete_pending_conversion(root, 8, os.environ['ROUTEGATE_TEST_ADMIN_URL'])
-    except ValueError as error:
-        if sys.argv[1] != 'expect-refusal' or str(error) != 'credential conversion database verification failed':
-            raise
-    else:
-        if sys.argv[1] == 'expect-refusal':
-            raise AssertionError('recovery admitted Manager while the old role could still connect')
-finally:
-    os.close(root)
-PY
-}
-
-complete_conversion expect-refusal
+if complete_conversion >"$work/response" 2>&1; then
+  printf 'Installed command admitted Manager while its former role could log in.\n' >&2
+  exit 1
+fi
+grep -Fq 'credential conversion database verification failed' "$work/response"
 [[ -d $state/conversion.pending && $(stat -c %a "$state") == 700 ]]
 pg -c 'ALTER ROLE routegate NOLOGIN'
-complete_conversion expect-success
+complete_conversion
 [[ ! -e $state/conversion.pending && $(stat -c %a "$state") == 711 ]]
 [[ $(stat -c '%u:%a' "$state/restore.pin") == 0:600 ]]
 

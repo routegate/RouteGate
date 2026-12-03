@@ -665,6 +665,7 @@ collect_routegate_conflicts() {
     /usr/local/lib/routegate/update \
     /usr/local/lib/routegate/verifier \
     /usr/local/sbin/routegate-recovery \
+    /usr/local/sbin/routegate-credential-recovery \
     /usr/local/sbin/routegate-update \
     /etc/routegate/manager.env \
     /etc/routegate/agent.yaml \
@@ -1212,6 +1213,14 @@ secure_manager_migration_tree() (
   rg_update_secure_manager_migrations "$parent"
 )
 
+install_credential_recovery() {
+  local source=$1/tools/routegate-credential-recovery
+  # Previously published bundles do not include this optional command.
+  [[ -e "$source" || -L "$source" ]] || return 0
+  [[ -f "$source" && ! -L "$source" && -x "$source" ]] || return 1
+  install -T -m 0755 -o root -g root "$source" /usr/local/sbin/routegate-credential-recovery
+}
+
 install_files() {
   local source_dir="$ROUTEGATE_WORK_DIR/extracted"
   log "Installing RouteGate binaries, migrations, frontend, and service definitions."
@@ -1237,6 +1246,7 @@ install_files() {
   install -m 0755 "$source_dir/bin/routegate-migrate" /usr/local/bin/routegate-migrate
   install -m 0755 "$source_dir/bin/routegate-agent" /usr/local/bin/routegate-agent
   install -m 0755 "$source_dir/tools/routegate-recovery" /usr/local/sbin/routegate-recovery
+  install_credential_recovery "$source_dir" || die "Cannot install the credential recovery command."
 
   rm -rf /opt/routegate-manager/migrations
   cp -a "$source_dir/manager/migrations" /opt/routegate-manager/migrations

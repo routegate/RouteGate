@@ -584,6 +584,7 @@ jobs:
           grep -Fxq './frontend/index.html' bundle-files.txt
           grep -Fq './manager/migrations/' bundle-files.txt
           grep -Fxq './tools/routegate-recovery' bundle-files.txt
+          grep -Fxq './tools/routegate-credential-recovery' bundle-files.txt
           grep -Fxq './tools/release_manifest.py' bundle-files.txt
           grep -Fxq './tools/routegate-update-bootstrap.sh' bundle-files.txt
           grep -Fxq './tools/routegate-update-core.sh' bundle-files.txt
