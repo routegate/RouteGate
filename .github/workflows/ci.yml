@@ -157,7 +157,15 @@ jobs:
           mkdir "$candidate_dir/bin"
           CGO_ENABLED=0 go build -o "$candidate_dir/bin/routegate-manager" ./cmd/routegate-manager
           sudo bash ../scripts/test-manager-startup-latch.sh "$candidate_dir/bin/routegate-manager"
-          (cd .. && sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.test_pin_writer scripts.test_pin_publication_rollback)
+          (cd .. && sudo bash -c '
+            source scripts/routegate-update-core.sh
+            fixture=$(mktemp -d)
+            cleanup_fixture() { rm -rf -- "$fixture"; }
+            trap cleanup_fixture EXIT
+            RG_UPDATE_LOCK_FILE="$fixture/update.lock" rg_update_acquire_production_like_lock direct
+            env PYTHONDONTWRITEBYTECODE=1 ROUTEGATE_TEST_PIN_SYSTEMD=1 \
+              python3 -m unittest scripts.test_pin_writer scripts.test_pin_publication_rollback scripts.test_pin_installation
+          ')
           go build -o "$candidate_dir/bin/routegate-migrate" ./cmd/routegate-migrate
           (cd ../agent && go build -o "$candidate_dir/bin/routegate-agent" ./cmd/routegate-agent)
           export ROUTEGATE_TEST_ROLLBACK_CANDIDATE="$candidate_dir"

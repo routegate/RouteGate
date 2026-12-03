@@ -79,6 +79,29 @@ These checks have no recovery command or installer caller. They neither clear
 the pending marker nor alter the marker directory or PostgreSQL roles. Ordinary
 rollback still withholds recovery whenever the conversion directory exists.
 
+## Installed Manager and loaded unit verification — 3 December 2026
+
+The pending-state check reuses the publisher's exact pin format and SHA-256
+implementation. It hashes the three installed files through protected
+directory descriptors. It refuses symlinks, multi-link files, unsafe ownership
+and writable ancestors, and requires mode 0600 for the environment file.
+Diagnostics disclose the file or property that failed, without pin contents or
+credentials.
+
+The loaded systemd unit must use the expected fragment, environment file,
+service account, working directory and executable command. A loaded drop-in,
+a unit that needs daemon reload or a service that is not stopped prevents
+verification. CI compares properties from the real systemd manager and
+exercises an actual drop-in on a disposable unit, under the shared host-lock
+helper. The fixture never starts that unit. The property check verifies the
+listed effective settings and is not a byte comparison of systemd's internal
+state.
+
+The pending-installation check is read-only and requires the caller to retain
+the shared host lock. The existing restore path still refuses every conversion
+state. Releasing the marker requires a recovery coordinator that keeps host
+exclusion while verifying the pending record and both PostgreSQL identities.
+
 ## Host lock consolidation — 3 December 2026
 
 The install, update, recovery, Manager publication, production-like rollback cycle, and Agent repair entry points now serialize on `/run/lock/routegate-update.lock`. Installer and recovery keep their existing operation locks for compatibility with older tools and take them after the shared lock. The rollback cycle keeps its outer workflow lock and holds the shared lock across both deploys and all validations. Nested deploy and down-migration commands use the same inherited descriptor and reject a missing or mismatched descriptor.

@@ -5,16 +5,21 @@ stop services, and hold the host transaction lock before using this primitive.
 The parent descriptor must identify the trusted /var/lib directory. Tests use
 an isolated directory. No path discovery, credential access or role repair.
 """
+from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 from pathlib import Path
 import pwd
 import re
 import stat
+import subprocess
 
 DIRECTORY = 'routegate-credential-mode'
 PENDING = 'conversion.pending'
 PIN = 'restore.pin'
+MANAGER_UNIT = '/etc/systemd/system/routegate-manager.service'
+MANAGER_ENV = '/etc/routegate/manager.env'
+MANAGER_BINARY = '/usr/local/bin/routegate-manager'
 FORMAT = re.compile(rb'FORMAT_VERSION=1\nMODE=external\nENV_SHA256=[a-f0-9]{64}\nUNIT_SHA256=[a-f0-9]{64}\nBINARY_SHA256=[a-f0-9]{64}\n')
 
 
@@ -120,7 +125,107 @@ def read_pending_pin(parent_fd):
         os.close(directory_fd)
 
 
-def publish_first_pin(parent_fd, payload, *, manager_binary='/usr/local/bin/routegate-manager'):
+@contextmanager
+def _open_protected_directory(root_fd, components):
+    with ExitStack() as directories:
+        fd = root_fd
+        _require_trusted_parent(fd)
+        for name in components:
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            directories.callback(os.close, fd)
+            _require_trusted_parent(fd)
+        yield fd
+
+
+def _sha256(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        digest.update(chunk)
+    return digest.hexdigest().encode()
+
+
+def _protected_file_digest(root_fd, path):
+    *directories, name = path.lstrip('/').split('/')
+    with _open_protected_directory(root_fd, directories) as parent_fd:
+        inode = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            info = os.fstat(inode)
+            mode = stat.S_IMODE(info.st_mode)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+                    mode & 0o7022 or info.st_nlink != 1 or
+                    (path == MANAGER_ENV and mode != 0o600) or
+                    (path == MANAGER_BINARY and not mode & 0o111)):
+                raise PermissionError(f'unsafe installed Manager file: {path}')
+            # Inspect the same inode we hash without opening special files.
+            with open(f'/proc/self/fd/{inode}', 'rb') as stream:
+                return _sha256(stream)
+        finally:
+            os.close(inode)
+
+
+_UNIT_PROPERTIES = {
+    'ActiveState': 'inactive',
+    'SubState': 'dead',
+    'LoadState': 'loaded',
+    'NeedDaemonReload': 'no',
+    'FragmentPath': MANAGER_UNIT,
+    'DropInPaths': '',
+    'User': 'routegate',
+    'Group': 'routegate',
+    'WorkingDirectory': '/opt/routegate-manager',
+    'EnvironmentFiles': MANAGER_ENV + ' (ignore_errors=no)',
+}
+
+
+def _read_systemd_properties(unit):
+    # Never inherit alternate bus addresses, locale or SYSTEMD_* overrides.
+    try:
+        result = subprocess.run(
+            ['/usr/bin/systemctl', '--system', '--no-pager', '--all',
+             '--property=' + ','.join((*_UNIT_PROPERTIES, 'ExecStart')), 'show', unit],
+            check=True, capture_output=True, timeout=10, env={'LC_ALL': 'C'},
+        )
+        properties = {}
+        for line in result.stdout.decode('utf-8').splitlines():
+            key, separator, value = line.partition('=')
+            if not separator or key in properties:
+                raise ValueError('invalid systemd property response')
+            properties[key] = value
+        return properties
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        # systemctl can report service configuration. Do not log raw output.
+        raise ValueError('could not inspect loaded Manager unit') from None
+
+
+def _require_loaded_manager_unit(properties):
+    for key, expected in _UNIT_PROPERTIES.items():
+        if properties.get(key) != expected:
+            raise ValueError(f'loaded Manager unit refused: {key}')
+    prefix = '{ path=' + MANAGER_BINARY + ' ; argv[]=' + MANAGER_BINARY + ' ; '
+    command = properties.get('ExecStart', '')
+    # The rest of this record is systemd's process metadata. Braces mark
+    # records, so any additional command or unrecognized shape is refused.
+    if not command.startswith(prefix) or not re.fullmatch('[^{}]* }', command[len(prefix):]):
+        raise ValueError('loaded Manager unit refused: ExecStart')
+
+
+def verify_pending_installation(root_fd):
+    """Match the pending pin to the stopped Manager on the locked host.
+
+    Caller supplies the trusted root descriptor and must hold the shared host
+    update lock throughout this observation and any follow-up changes. This
+    check neither changes state nor establishes PostgreSQL or service readiness.
+    """
+    with _open_protected_directory(root_fd, ('var', 'lib')) as parent_fd:
+        payload = read_pending_pin(parent_fd)
+    for line, path in zip(payload.splitlines()[2:], (MANAGER_ENV, MANAGER_UNIT, MANAGER_BINARY)):
+        expected = line.partition(b'=')[2]
+        if _protected_file_digest(root_fd, path) != expected:
+            raise ValueError(f'installed Manager file differs from pin: {path}')
+    _require_loaded_manager_unit(_read_systemd_properties('routegate-manager.service'))
+
+
+def publish_first_pin(parent_fd, payload, *, manager_binary=MANAGER_BINARY):
     """Publish once; never adopt, overwrite, rotate or remove an existing latch.
 
     Publication never completes the conversion: conversion.pending is retained
@@ -147,10 +252,7 @@ def publish_first_pin(parent_fd, payload, *, manager_binary='/usr/local/bin/rout
         with os.fdopen(fd, 'rb') as executable:
             if not os.path.samestat(info, os.fstat(fd)):
                 raise PermissionError('Manager executable identity changed')
-            digest = hashlib.sha256()
-            for chunk in iter(lambda: executable.read(1024 * 1024), b''):
-                digest.update(chunk)
-            if not payload.endswith(b'BINARY_SHA256=' + digest.hexdigest().encode() + b'\n'):
+            if not payload.endswith(b'BINARY_SHA256=' + _sha256(executable) + b'\n'):
                 raise ValueError('Manager executable differs from pinned bytes')
             require_idle_manager_account()
             _publish_locked(parent_fd, payload)
