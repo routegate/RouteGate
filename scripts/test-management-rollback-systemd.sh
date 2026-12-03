@@ -1,18 +1,30 @@
 #!/usr/bin/env bash
 # Invoked by the published-schema rehearsal on a disposable GitHub runner.
 set -Eeuo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && $# == 3 && $EUID == 0 ]] || exit 2
+[[ ${GITHUB_ACTIONS:-} == true && $# == 4 && $EUID == 0 ]] || exit 2
 export PATH="$1:/usr/sbin:/usr/bin:/sbin:/bin"
 archive=$2
 database_url=$3
+role=$4
+case "$role" in
+  management|hybrid) ;;
+  *) exit 2 ;;
+esac
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 fixture=$(mktemp -d /tmp/routegate-rollback-systemd.XXXXXXXX)
 export RG_UPDATE_ROOT="$fixture/root"
 export RG_UPDATE_MANAGER_SERVICE="routegate-rollback-${fixture##*.}.service"
+export RG_UPDATE_AGENT_SERVICE="routegate-rollback-agent-${fixture##*.}.service"
+# Use the fresh process marker as readiness for the fixture executable.
+export RG_UPDATE_HEALTH_URL="file://$fixture/version"
 unit="/run/systemd/system/$RG_UPDATE_MANAGER_SERVICE"
+agent_unit="/run/systemd/system/$RG_UPDATE_AGENT_SERVICE"
 cleanup() {
   systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1 || true
-  rm -f -- "$unit"
+  if [[ "$role" == hybrid ]]; then
+    systemctl stop "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || true
+  fi
+  rm -f -- "$unit" "$agent_unit"
   systemctl daemon-reload >/dev/null 2>&1 || true
   rm -rf -- "$fixture"
 }
@@ -28,11 +40,11 @@ mkdir -p "$backup" "$root"/{usr/local/bin,etc/routegate,etc/systemd/system,opt/r
 binary="$root/usr/local/bin/routegate-manager"
 marker="$fixture/version"
 write_binary() {
-  printf '#!/bin/bash\nprintf "%%s\\n" "%s" > "%s"\nexec /usr/bin/sleep infinity\n' "$1" "$marker" > "$2"
+  printf '#!/bin/bash\nprintf "%%s\\n" "%s" > "%s"\nexec /usr/bin/sleep infinity\n' "$1" "$3" > "$2"
   chmod 0755 "$2"
 }
-write_binary baseline "$backup/routegate-manager"
-write_binary candidate "$binary"
+write_binary baseline "$backup/routegate-manager" "$marker"
+write_binary candidate "$binary" "$marker"
 printf 'ROLE=management\n' > "$backup/role.meta"
 printf 'ROUTEGATE_DATABASE_MIGRATION_MODE=startup\n' > "$backup/manager.env"
 cp "$backup/manager.env" "$root/etc/routegate/manager.env"
@@ -41,11 +53,28 @@ cp "$unit" "$backup/routegate-manager.service"
 tar -czf "$backup/manager-migrations.tar.gz" -C "$root/opt/routegate-manager" migrations
 tar -czf "$backup/frontend.tar.gz" -C "$root/var/www" routegate
 
+if [[ "$role" == hybrid ]]; then
+  agent_binary="$root/usr/local/bin/routegate-agent"
+  agent_marker="$fixture/agent-version"
+  write_binary baseline "$backup/routegate-agent" "$agent_marker"
+  write_binary candidate "$agent_binary" "$agent_marker"
+  printf '[Service]\nExecStart=%s\n' "$agent_binary" > "$agent_unit"
+  cp "$agent_unit" "$backup/routegate-agent.service"
+fi
+
+restore_backup() {
+  if [[ "$role" == hybrid ]]; then
+    rg_update_restore_backup "$backup" "$database_url" 1
+  else
+    rg_update_restore_management_backup "$backup" "$database_url" 1
+  fi
+}
+
 wait_version() {
-  local expected=$1
+  local expected=$1 unit_name=$2 marker_path=$3
   for _ in {1..50}; do
-    if [[ -f "$marker" && $(cat "$marker") == "$expected" ]] &&
-      systemctl is-active --quiet "$RG_UPDATE_MANAGER_SERVICE"; then
+    if [[ -f "$marker_path" && $(cat "$marker_path") == "$expected" ]] &&
+      systemctl is-active --quiet "$unit_name"; then
       return 0
     fi
     sleep 0.1
@@ -55,17 +84,30 @@ wait_version() {
 
 systemctl daemon-reload
 systemctl start "$RG_UPDATE_MANAGER_SERVICE"
-wait_version candidate
+wait_version candidate "$RG_UPDATE_MANAGER_SERVICE" "$marker"
+if [[ "$role" == hybrid ]]; then
+  systemctl start "$RG_UPDATE_AGENT_SERVICE"
+  wait_version candidate "$RG_UPDATE_AGENT_SERVICE" "$agent_marker"
+fi
 printf 'invalid PostgreSQL archive\n' > "$backup/routegate.pgdump"
-if rg_update_restore_management_backup "$backup" "$database_url" 1; then
+if restore_backup; then
   printf 'Rollback unexpectedly accepted an invalid PostgreSQL archive.\n' >&2
   exit 1
 fi
 (( RG_UPDATE_DB_RESTORE_RC != 0 ))
 [[ $(systemctl show -p ActiveState --value "$RG_UPDATE_MANAGER_SERVICE") == inactive ]]
 [[ $(cat "$marker") == candidate ]]
+rm -f -- "$marker"
+if [[ "$role" == hybrid ]]; then
+  [[ $(systemctl show -p ActiveState --value "$RG_UPDATE_AGENT_SERVICE") == inactive ]]
+  [[ $(cat "$agent_marker") == candidate ]]
+  rm -f -- "$agent_marker"
+fi
 
 cp "$archive" "$backup/routegate.pgdump"
-rg_update_restore_management_backup "$backup" "$database_url" 1
-wait_version baseline
-printf 'Published snapshot restored and the baseline fixture executable restarted by systemd.\n'
+restore_backup
+wait_version baseline "$RG_UPDATE_MANAGER_SERVICE" "$marker"
+if [[ "$role" == hybrid ]]; then
+  wait_version baseline "$RG_UPDATE_AGENT_SERVICE" "$agent_marker"
+fi
+printf 'Published snapshot restored and baseline %s fixture services restarted by systemd.\n' "$role"

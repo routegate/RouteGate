@@ -202,9 +202,6 @@ WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
 		t.Fatal("schema 170 table survived the down migrations")
 	}
 
-	restore := exec.CommandContext(ctx, "bash", "-e", "-c",
-		`source "$1"; rg_update_restore_database "$2" "$3"`, "routegate-test",
-		"../../../scripts/routegate-update-core.sh", backupDir, databaseURL)
 	if os.Getenv("ROUTEGATE_TEST_SYSTEMD_ROLLBACK") == "1" {
 		if os.Getenv("GITHUB_ACTIONS") != "true" {
 			t.Fatal("systemd rollback rehearsal requires a disposable GitHub runner")
@@ -213,12 +210,29 @@ WHERE version > $1 ORDER BY applied_at DESC, version DESC`, releaseVersion)
 		if err != nil {
 			t.Fatal("locate matching PostgreSQL restore client", err)
 		}
-		restore = exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
-			"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
-			filepath.Join(backupDir, "routegate.pgdump"), databaseURL)
-	}
-	if out, err := restore.CombinedOutput(); err != nil {
-		t.Fatalf("restore published PostgreSQL snapshot: %v\n%s", err, out)
+		for _, role := range []string{"management", "hybrid"} {
+			if _, err := pool.Exec(ctx, `UPDATE public.users SET display_name='Changed before systemd rollback' WHERE id=$1::uuid`, userID); err != nil {
+				t.Fatal("change account before systemd restore", err)
+			}
+			restore := exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
+				"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
+				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role)
+			if out, err := restore.CombinedOutput(); err != nil {
+				t.Fatalf("%s systemd rollback: %v\n%s", role, err, out)
+			}
+			if err := pool.QueryRow(ctx, `SELECT display_name FROM public.users WHERE id=$1::uuid`, userID).
+				Scan(&actualName); err != nil || actualName != displayName {
+				t.Fatalf("%s rollback did not restore original account data: %v", role, err)
+			}
+			t.Logf("%s systemd rollback passed", role)
+		}
+	} else {
+		restore := exec.CommandContext(ctx, "bash", "-e", "-c",
+			`source "$1"; rg_update_restore_database "$2" "$3"`, "routegate-test",
+			"../../../scripts/routegate-update-core.sh", backupDir, databaseURL)
+		if out, err := restore.CombinedOutput(); err != nil {
+			t.Fatalf("restore published PostgreSQL snapshot: %v\n%s", err, out)
+		}
 	}
 	if err := RequireAppliedMigrations(ctx, pool, releaseMigrations); err != nil {
 		t.Fatal("restored migration history did not match the published release", err)
