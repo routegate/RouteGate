@@ -481,6 +481,8 @@ test_rollback_failure_is_reported_after_best_effort_restore() {
 
 test_credential_recovery_tool_round_trip() (
   local role prior root work backup tool candidate db_url
+  # Called by rg_update_wait_manager during the Hybrid rollback.
+  # shellcheck disable=SC2317
   curl() { return 0; }
   for role in management hybrid vpn; do
     for prior in absent present; do
@@ -518,6 +520,8 @@ test_credential_recovery_tool_round_trip() (
         [[ ! -e "$tool" ]] || fail "legacy candidate retained a newer recovery tool"
         mv "$backup/routegate-credential-recovery" "$backup/held-recovery"
         (
+          # Called indirectly if backup validation admits a database restore.
+          # shellcheck disable=SC2317
           pg_restore() { touch "$root/unexpected-db-restore"; return 1; }
           ! rg_update_restore_role_backup "$role" "$backup" "$db_url" 1
         ) || fail "corrupt recovery tool backup was accepted"
