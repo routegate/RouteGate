@@ -122,10 +122,12 @@ func TestCredentialConversionSessionFence(t *testing.T) {
 
 	// Losing the administrative connection must not implicitly restore LOGIN.
 	admin.Close(ctx)
-	admin, err = pgx.Connect(ctx, url)
+	reconnected, err := pgx.Connect(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
+	admin = reconnected
+	t.Cleanup(func() { _ = reconnected.Close(context.Background()) })
 	denied()
 	var login bool
 	if err := admin.QueryRow(ctx, "SELECT rolcanlogin FROM pg_roles WHERE rolname=$1", old).Scan(&login); err != nil || login {
