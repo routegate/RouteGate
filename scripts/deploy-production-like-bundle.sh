@@ -2,15 +2,26 @@
 set -Eeuo pipefail
 umask 077
 
-if [[ ${1:-} == "--run-down-migration" ]]; then
+if [[ ${1:-} == "--run-down-migration" || ${1:-} == "--run-down-migration-inherited" ]]; then
   [[ $# -eq 4 ]] || {
     printf 'usage: %s --run-down-migration <database-url> <down-file> <version>\n' "$0" >&2
     exit 2
   }
   # shellcheck source=scripts/routegate-update-core.sh
   source "${ROUTEGATE_DOWN_MIGRATION_CORE:-$(dirname -- "$0")/routegate-update-core.sh}"
+  down_lock_mode=direct
+  if [[ "$1" == --run-down-migration-inherited ]]; then
+    down_lock_mode=inherited
+  fi
+  rg_update_acquire_production_like_lock "$down_lock_mode"
   rg_update_run_atomic_down_migration "$2" "$3" "$4"
   exit $?
+fi
+
+deploy_lock_mode=direct
+if [[ ${1:-} == --inherit-host-lock ]]; then
+  deploy_lock_mode=inherited
+  shift
 fi
 
 EXPECTED_COMMIT=${1:?expected commit is required}
@@ -25,7 +36,6 @@ BOOTSTRAP_ROOT=${ROUTEGATE_BOOTSTRAP_ROOT:-/var/www/routegate/bootstrap}
 BOOTSTRAP_DIR="${BOOTSTRAP_ROOT}/${EXPECTED_COMMIT}"
 NGINX_SITE=${ROUTEGATE_NGINX_SITE:-/etc/nginx/sites-available/routegate}
 NGINX_BIN=${ROUTEGATE_NGINX_BIN:-/usr/sbin/nginx}
-WORK_DIR=$(mktemp -d /tmp/routegate-production-like.XXXXXX)
 BACKUP_DIR=""
 BACKUP_SCHEMA=""
 NGINX_BACKUP=""
@@ -47,6 +57,9 @@ MAINTENANCE_SERVICE_UNIT=/etc/systemd/system/routegate-maintenance-dispatch@.ser
 RG_UPDATE_LOG_PREFIX='[production-like]'
 # shellcheck source=scripts/routegate-update-core.sh
 source "$UPDATE_CORE"
+rg_update_require_root
+rg_update_acquire_production_like_lock "$deploy_lock_mode"
+WORK_DIR=$(mktemp -d /tmp/routegate-production-like.XXXXXX)
 
 log() {
   rg_update_log "$*"
@@ -773,7 +786,6 @@ rollback() {
 trap rollback ERR
 trap cleanup EXIT
 
-rg_update_require_root
 rg_update_require_commands curl date find grep pg_dump pg_restore psql python3 sha256sum tar systemctl
 [[ -r /etc/routegate/manager.env ]] || { printf 'Missing /etc/routegate/manager.env\n' >&2; exit 1; }
 [[ -r "$VALIDATION_SCRIPT" ]] || { printf 'Validation script is not readable.\n' >&2; exit 1; }

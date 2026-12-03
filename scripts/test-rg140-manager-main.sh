@@ -168,7 +168,7 @@ down_runner="$work/down-runner.sh"
 cat >"$down_runner" <<'EOF'
 #!/usr/bin/env bash
 # Stub of deploy-production-like-bundle.sh --run-down-migration.
-[[ "$1" == --run-down-migration && $# -eq 4 ]] || exit 2
+[[ "$1" == --run-down-migration-inherited && $# -eq 4 ]] || exit 2
 echo "down $4" >>"$STUB_STATE/down.log"
 [[ "${STUB_DOWN_FAIL:-0}" != 1 ]] || exit 1
 [[ "$(head -n1 "$STUB_STATE/history")" == "$4" ]] || exit 1
@@ -238,7 +238,7 @@ run_update() { # bundle [sha] [preflight-sql] -> rc, out
   [[ -n "$sha" ]] || sha=$(sha256sum "$bundle" | awk '{print $1}')
   mkdir -p "$work/tmp"
   set +e
-  out=$(PATH="$stubs:$PATH" RG_UPDATE_ROOT="$root" STUB_STATE="$S" STUB_BLOCKS="$blocks" TMPDIR="$work/tmp" \
+  out=$(RG_UPDATE_LOCK_FILE="$work/host-update.lock" PATH="$stubs:$PATH" RG_UPDATE_ROOT="$root" STUB_STATE="$S" STUB_BLOCKS="$blocks" TMPDIR="$work/tmp" \
     ROUTEGATE_UPDATE_HEALTH_POLL_SECONDS=0 ROUTEGATE_UPDATE_DRAIN_POLL_SECONDS=0 \
     bash "$runner" "$commit" "$bundle" "$sha" "$core" "$role" "$down_runner" "$pre" "$post_sql" 2>&1)
   rc=$?

@@ -38,6 +38,8 @@ trap cleanup EXIT
 source "$script_dir/routegate-update-core.sh"
 # shellcheck source=scripts/routegate-update-role.sh
 source "$script_dir/routegate-update-role.sh"
+export RG_UPDATE_LOCK_FILE="$fixture/host-update.lock"
+rg_update_acquire_production_like_lock
 
 root=$RG_UPDATE_ROOT
 backup="$fixture/backup"
@@ -218,6 +220,10 @@ if [[ "$role" == release ]]; then
   interrupted_rc=$?
   set -e
   [[ "$interrupted_rc" == 143 ]]
+  if flock -n "$RG_UPDATE_LOCK_FILE" true; then
+    printf 'Hybrid rollback released its parent host lock prematurely.\n' >&2
+    exit 1
+  fi
   verify_live_pair "$upgrade_backup"
   [[ $(rg_update_read_database_schema "$database_url") == "$published_schema" ]]
   touch "$fixture/proxy-finished"

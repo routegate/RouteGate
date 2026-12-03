@@ -121,6 +121,7 @@ func TestExternalMigrationPublishedSchemaUpgrade(t *testing.T) {
 	if databaseURL == "" {
 		t.Skip("requires disposable PostgreSQL")
 	}
+	t.Setenv("RG_UPDATE_LOCK_FILE", filepath.Join(t.TempDir(), "host-update.lock"))
 	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

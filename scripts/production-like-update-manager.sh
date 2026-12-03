@@ -47,6 +47,8 @@ source "$CORE"
 source "$ROLE_LIB"
 
 PUBLIC_URL=${ROUTEGATE_PUBLIC_URL_OVERRIDE:-https://us.routegate.org}
+rg_update_require_root
+rg_update_acquire_production_like_lock
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/routegate-manager-update.XXXXXX")
 STAGE=initializing
 DB_URL=""
@@ -154,7 +156,7 @@ rollback_database() {
   local migrations_dir
   migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
   ROUTEGATE_DOWN_MIGRATION_CORE="$CORE" rg_update_downgrade_schema "$DB_URL" "$CURRENT_SCHEMA" "$migrations_dir" \
-    bash "$DOWN_RUNNER" --run-down-migration || return 1
+    bash "$DOWN_RUNNER" --run-down-migration-inherited || return 1
   rg_update_restore_database "$BACKUP_DIR" "$DB_URL" >/dev/null || return 1
   log "database rollback restored backup schema=${CURRENT_SCHEMA}"
 }
@@ -213,7 +215,6 @@ trap on_error ERR
 trap cleanup EXIT
 
 STAGE=preconditions
-rg_update_require_root
 rg_update_require_commands awk curl find pg_dump pg_restore psql python3 sha256sum systemctl tar
 [[ "$(sha256sum "$PREFLIGHT_SQL" | awk '{print $1}')" == "$PREFLIGHT_SQL_SHA256" ]] || { printf 'preflight SQL does not match the pinned file\n' >&2; exit 2; }
 [[ "$(sha256sum "$POSTFLIGHT_SQL" | awk '{print $1}')" == "$POSTFLIGHT_SQL_SHA256" ]] || { printf 'postflight SQL does not match the pinned file\n' >&2; exit 2; }

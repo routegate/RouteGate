@@ -168,7 +168,7 @@ down_runner="$work/down-runner.sh"
 cat >"$down_runner" <<'EOF'
 #!/usr/bin/env bash
 # Stub of deploy-production-like-bundle.sh --run-down-migration.
-[[ "$1" == --run-down-migration && $# -eq 4 ]] || exit 2
+[[ "$1" == --run-down-migration-inherited && $# -eq 4 ]] || exit 2
 echo "down $4" >>"$STUB_STATE/down.log"
 [[ "${STUB_DOWN_FAIL:-0}" != 1 ]] || exit 1
 [[ "$(head -n1 "$STUB_STATE/history")" == "$4" ]] || exit 1
@@ -238,7 +238,7 @@ run_update() { # bundle [sha] [preflight-sql] -> rc, out
   [[ -n "$sha" ]] || sha=$(sha256sum "$bundle" | awk '{print $1}')
   mkdir -p "$work/tmp"
   set +e
-  out=$(PATH="$stubs:$PATH" RG_UPDATE_ROOT="$root" STUB_STATE="$S" STUB_BLOCKS="$blocks" TMPDIR="$work/tmp" \
+  out=$(RG_UPDATE_LOCK_FILE="$work/host-update.lock" PATH="$stubs:$PATH" RG_UPDATE_ROOT="$root" STUB_STATE="$S" STUB_BLOCKS="$blocks" TMPDIR="$work/tmp" \
     ROUTEGATE_UPDATE_HEALTH_POLL_SECONDS=0 ROUTEGATE_UPDATE_DRAIN_POLL_SECONDS=0 \
     bash "$runner" "$commit" "$bundle" "$sha" "$core" "$role" "$down_runner" "$pre" "$post_sql" 2>&1)
   rc=$?
@@ -505,8 +505,11 @@ exec "$@"
 EOF
 cat >"$stubs/flock" <<'EOF'
 #!/usr/bin/env bash
-shift 3
-exec "$@"
+if [[ "$1" == -w && "$3" == /run/lock/routegate-production-like.lock ]]; then
+  shift 3
+  exec "$@"
+fi
+exec /usr/bin/flock "$@"
 EOF
 cat >"$stubs/scp" <<'EOF'
 #!/usr/bin/env bash
@@ -534,7 +537,7 @@ remote() { # [scp-fail]
   # point the remote copy at the stub by overriding the local source file list.
   sed 's#scripts/deploy-production-like-bundle.sh$#'"$down_runner"'#' "$work/remote.sh" >"$work/remote-test.sh"
   set +e
-  log=$(cd "$repo" && PATH="$stubs:$PATH" HOME="$work/home" RG_UPDATE_ROOT="$root" STUB_STATE="$S" STUB_BLOCKS="$blocks" \
+  log=$(cd "$repo" && PATH="$stubs:$PATH" HOME="$work/home" RG_UPDATE_LOCK_FILE="$work/host-update.lock" RG_UPDATE_ROOT="$root" STUB_STATE="$S" STUB_BLOCKS="$blocks" \
     STUB_REMOTE_FILES="$work/remote-files" STUB_SCP_FAIL=${1:-} ROUTEGATE_UPDATE_HEALTH_POLL_SECONDS=0 \
     ROUTEGATE_UPDATE_DRAIN_POLL_SECONDS=0 STUB_FILE_FAIL=${STUB_FILE_FAIL:-} TMPDIR="$work/tmp" \
     ROUTEGATE_HOST=manager.example ROUTEGATE_USER=ops OPERATION=update-manager TARGET_SHA='' BUNDLE_FILE='' BUNDLE_SHA='' \

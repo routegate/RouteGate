@@ -465,6 +465,11 @@ jobs:
             scripts/test-agent-installer.sh \
             scripts/test-clean-vps-installer.sh
 
+      - name: Rehearse shared host lock contention and inherited rollback
+        run: |
+          sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_host_lock.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_rg140_repair_us_agent.py
+
       - name: Run installer and host-operation unit tests
         run: |
           sudo bash scripts/test-manager-migration-ownership.sh
