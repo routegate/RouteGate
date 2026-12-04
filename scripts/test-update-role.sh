@@ -456,28 +456,41 @@ test_backup_failure_propagates() {
   RG_UPDATE_ROOT=""
 }
 
-test_rollback_failure_is_reported_after_best_effort_restore() {
+test_vpn_rollback_requires_stop_and_reload() (
   local root="$TMP_DIR/rollback-failure-root"
   local work="$TMP_DIR/rollback-failure-work"
   local backup="$TMP_DIR/rollback-failure-backups/one"
+  local service_log="$TMP_DIR/rollback-service.log"
   populate_vpn "$root"
   make_work_dir "$work"
   RG_UPDATE_ROOT=$root
 
   rg_update_create_role_backup vpn "$backup"
   rg_update_apply_role_files vpn "$work"
-  assert_file_content "$root/usr/local/bin/routegate-agent" agent-new
 
+  systemctl() {
+    printf '%s\n' "$1" >>"$service_log"
+    command systemctl "$@"
+  }
+
+  export RG_TEST_SYSTEMCTL_FAIL_ACTION=stop
+  if rg_update_restore_role_backup vpn "$backup" >/dev/null 2>&1; then
+    fail "VPN rollback reported success after Agent stop failed"
+  fi
+  assert_file_content "$service_log" stop
+  assert_file_content "$root/usr/local/bin/routegate-agent" agent-new
+  assert_file_content "$root/etc/systemd/system/routegate-agent.service" agent-unit-new
+  assert_file_content "$backup/routegate-agent" agent-old
+
+  : >"$service_log"
   export RG_TEST_SYSTEMCTL_FAIL_ACTION=daemon-reload
   if rg_update_restore_role_backup vpn "$backup" >/dev/null 2>&1; then
-    fail "rollback with failed daemon-reload unexpectedly returned success"
+    fail "VPN rollback reported success after daemon-reload failed"
   fi
-  unset RG_TEST_SYSTEMCTL_FAIL_ACTION
-
+  assert_file_content "$service_log" $'stop\ndaemon-reload'
   assert_file_content "$root/usr/local/bin/routegate-agent" agent-old
   assert_file_content "$root/etc/systemd/system/routegate-agent.service" agent-unit-old
-  RG_UPDATE_ROOT=""
-}
+)
 
 test_credential_recovery_tool_round_trip() (
   local role prior root work backup tool candidate db_url
@@ -577,6 +590,6 @@ test_management_apply_preserves_bootstrap
 test_credential_recovery_tool_round_trip
 test_vpn_round_trip
 test_backup_failure_propagates
-test_rollback_failure_is_reported_after_best_effort_restore
+test_vpn_rollback_requires_stop_and_reload
 
 printf 'RouteGate role-aware update tests passed.\n'

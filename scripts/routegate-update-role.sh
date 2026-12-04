@@ -515,7 +515,7 @@ rg_update_restore_management_backup() {
 }
 
 rg_update_restore_vpn_backup() {
-  local backup_dir=$1 agent_bin agent_unit rollback_rc=0
+  local backup_dir=$1 agent_bin agent_unit
   rg_update_require_role_backup "$backup_dir" vpn || return 1
   [[ -f "$backup_dir/routegate-agent" && ! -L "$backup_dir/routegate-agent" ]] || {
     rg_update_die "VPN backup is missing routegate-agent"
@@ -528,13 +528,15 @@ rg_update_restore_vpn_backup() {
 
   agent_bin=$(rg_update_path /usr/local/bin/routegate-agent) || return 1
   agent_unit=$(rg_update_path /etc/systemd/system/routegate-agent.service) || return 1
-  systemctl stop "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || true
-  install -m 0755 "$backup_dir/routegate-agent" "$agent_bin" || rollback_rc=1
-  install -m 0644 "$backup_dir/routegate-agent.service" "$agent_unit" || rollback_rc=1
-  systemctl daemon-reload || rollback_rc=1
-  systemctl start "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || rollback_rc=1
-  rg_update_log "VPN rollback attempt completed; VPN runtimes were left untouched; backup retained at $backup_dir"
-  return "$rollback_rc"
+  systemctl stop "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || {
+    rg_update_die "Agent stop failed; restore withheld; backup retained at $backup_dir"
+    return 1
+  }
+  install -m 0755 "$backup_dir/routegate-agent" "$agent_bin" || return 1
+  install -m 0644 "$backup_dir/routegate-agent.service" "$agent_unit" || return 1
+  systemctl daemon-reload || return 1
+  systemctl start "$RG_UPDATE_AGENT_SERVICE" >/dev/null 2>&1 || return 1
+  rg_update_log "VPN rollback completed; backup retained at $backup_dir"
 }
 
 rg_update_restore_role_backup() {
