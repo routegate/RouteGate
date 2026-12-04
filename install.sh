@@ -906,11 +906,13 @@ initialize_install_state() {
       die "Interrupted installation requires release $previous_version. Use the original version and verified bundle."
     [[ "$previous_checksum" == "$ROUTEGATE_BUNDLE_SHA256" ]] ||
       die "Interrupted installation requires the original release bundle SHA-256."
-  else
+  fi
+  install -d -m 0700 "$ROUTEGATE_STATE_DIR" || die "Cannot create installer secrets directory."
+  load_or_create_secrets
+  if [[ "$ROUTEGATE_RESUME_INSTALL" == "0" ]]; then
     write_install_state_status installing "$ROUTEGATE_RESOLVED_VERSION" ||
       die "Cannot record installation state."
   fi
-  install -d -m 0700 "$ROUTEGATE_STATE_DIR"
 }
 
 # Publish a complete secret set before any database credentials are applied.
@@ -935,6 +937,14 @@ persist_installer_secrets() (
   sync -f "$(dirname "$ROUTEGATE_SECRETS_FILE")" || return 1
 )
 
+# The installer needs credentials before APT can install optional tools.
+generate_installer_secret() {
+  local secret
+  secret=$(od -An -v -N 32 -tx1 /dev/urandom | tr -d '[:space:]') || return 1
+  [[ "$secret" =~ ^[a-f0-9]{64}$ ]] || return 1
+  printf '%s\n' "$secret"
+}
+
 load_or_create_secrets() {
   # Never replace preserved credentials when resuming a partial installation.
   # A missing journal cannot establish which credentials were already applied.
@@ -954,7 +964,7 @@ load_or_create_secrets() {
       || die "Preserved administrator secret is invalid."
     if [[ "$ROUTEGATE_INSTALL_PROMETHEUS" == "1" ]]; then
       if [[ -z "$ROUTEGATE_MONITORING_TOKEN" ]]; then
-        ROUTEGATE_MONITORING_TOKEN=$(openssl rand -hex 32)
+        ROUTEGATE_MONITORING_TOKEN=$(generate_installer_secret) || die "Cannot generate monitoring credentials."
         persist_installer_secrets || die "Cannot persist monitoring credentials."
       fi
       [[ "$ROUTEGATE_MONITORING_TOKEN" =~ ^[a-f0-9]{64}$ ]] \
@@ -965,11 +975,11 @@ load_or_create_secrets() {
     return 0
   fi
 
-  ROUTEGATE_DB_PASSWORD=$(openssl rand -hex 32)
-  ROUTEGATE_RUNTIME_DB_PASSWORD=$(openssl rand -hex 32)
-  ROUTEGATE_ADMIN_PASSWORD=$(openssl rand -base64 30 | tr -d '\n' | tr '/+' '_-')
+  ROUTEGATE_DB_PASSWORD=$(generate_installer_secret) || die "Cannot generate database credentials."
+  ROUTEGATE_RUNTIME_DB_PASSWORD=$(generate_installer_secret) || die "Cannot generate runtime database credentials."
+  ROUTEGATE_ADMIN_PASSWORD=$(generate_installer_secret) || die "Cannot generate administrator credentials."
   if [[ "$ROUTEGATE_INSTALL_PROMETHEUS" == "1" ]]; then
-    ROUTEGATE_MONITORING_TOKEN=$(openssl rand -hex 32)
+    ROUTEGATE_MONITORING_TOKEN=$(generate_installer_secret) || die "Cannot generate monitoring credentials."
   fi
   persist_installer_secrets || die "Cannot persist installer credentials."
 }
@@ -1932,9 +1942,8 @@ main() {
   # Pin the verified archive before package, service and ownership changes.
   set_install_stage bundle
   prepare_bundle
+  set_install_stage installer_state
   initialize_install_state
-  set_install_stage installer_secrets
-  load_or_create_secrets
   set_install_stage dependencies
   install_dependencies
   set_install_stage platform_files

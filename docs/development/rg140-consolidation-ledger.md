@@ -248,9 +248,10 @@ Remaining release acceptance includes an update from the published services to a
 
 The candidate restores the early archive gate from the #719/#791 review
 line. The installer verifies the checksum and the bundle contract before
-writing installation ownership state or installing packages. Once verified,
-the resolved version and checksum are published together in the private
-installation state. A resume must match both fields before package or service
+writing installation ownership state or installing packages. Credentials are
+durably recorded using system entropy before the installer publishes the
+resolved version and checksum together in its private state file. A resume
+must match both fields before package or service
 changes. An older interrupted state missing either field requires manual
 review. Completed installations retain their separate idempotency path.
 

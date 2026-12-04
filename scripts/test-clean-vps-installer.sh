@@ -10,7 +10,7 @@ source "$ROOT_DIR/install.sh"
 test_missing_resume_secrets() (
   ROUTEGATE_RESUME_INSTALL=1
   ROUTEGATE_SECRETS_FILE="$TEST_TMP/missing-secrets"
-  openssl() { touch "$TEST_TMP/unexpected-generation"; return 1; }
+  generate_installer_secret() { touch "$TEST_TMP/unexpected-generation"; return 1; }
   if (load_or_create_secrets) >/dev/null 2>&1; then return 1; fi
   [[ ! -e "$ROUTEGATE_SECRETS_FILE" && ! -e "$TEST_TMP/unexpected-generation" ]]
 )
@@ -283,6 +283,7 @@ EOF_TEST_MANIFEST
   digest=$(cut -d' ' -f1 "$checksums")
   ROUTEGATE_STATE_FILE="$fixture/etc/install-state.env"
   ROUTEGATE_STATE_DIR="$fixture/state"
+  ROUTEGATE_SECRETS_FILE="$ROUTEGATE_STATE_DIR/secrets.env"
   ROUTEGATE_DOMAIN=routegate.example
   ROUTEGATE_ARCH=amd64
   ROUTEGATE_INSTALL_PROMETHEUS=0
@@ -302,11 +303,16 @@ EOF_TEST_MANIFEST
   if prepare_and_record >/dev/null 2>&1; then return 1; fi
   [[ ! -e "$ROUTEGATE_STATE_FILE" && ! -e "$ROUTEGATE_STATE_DIR" ]] || return 1
   cp "$original" "$bundle"
+  # A failure generating credentials must leave no interrupted ownership state.
+  if (od() { return 1; }; prepare_and_record) >/dev/null 2>&1; then return 1; fi
+  [[ ! -e "$ROUTEGATE_STATE_FILE" && ! -e "$ROUTEGATE_SECRETS_FILE" ]] || return 1
   prepare_and_record || return 1
+  [[ $(stat -c %a "$ROUTEGATE_SECRETS_FILE") == 600 ]] || return 1
   [[ $(state_value VERSION) == v0.2.0-rc.2 &&
      $(state_value BUNDLE_SHA256) == "$digest" &&
      $(stat -c %a "$ROUTEGATE_STATE_FILE") == 600 ]] || return 1
   cp "$ROUTEGATE_STATE_FILE" "$fixture/saved.state"
+  cp "$ROUTEGATE_SECRETS_FILE" "$fixture/saved.secrets"
 
   ROUTEGATE_RESUME_INSTALL=1
   printf 'different bytes under the same release version\n' >"$stage/frontend/index.html"
@@ -327,7 +333,8 @@ EOF_TEST_MANIFEST
   [[ "$output" == *'requires release v0.2.0-rc.1'* ]] || return 1
   cp "$fixture/saved.state" "$ROUTEGATE_STATE_FILE"
   prepare_and_record || return 1
-  cmp -s "$fixture/saved.state" "$ROUTEGATE_STATE_FILE"
+  cmp -s "$fixture/saved.state" "$ROUTEGATE_STATE_FILE" &&
+    cmp -s "$fixture/saved.secrets" "$ROUTEGATE_SECRETS_FILE"
 )
 
 test_release_gate_precedes_mutations() (
