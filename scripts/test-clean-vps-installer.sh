@@ -12,10 +12,9 @@ test_logged_install_progress() (
   mkdir -p "$fixture/bin"
   printf '#!/bin/sh\nexec /bin/sleep .02\n' >"$fixture/bin/sleep"
   chmod +x "$fixture/bin/sleep"
-  export PATH="$fixture/bin:$PATH"
   ROUTEGATE_LOG_FILE="$fixture/install.log"
   touch "$ROUTEGATE_LOG_FILE"
-  run_with_install_progress "Test install step" bash -c '/bin/sleep .15; echo private-output; exit 37' \
+  PATH="$fixture/bin:$PATH" run_with_install_progress "Test install step" bash -c '/bin/sleep .15; echo private-output; exit 37' \
     >"$fixture/terminal" || result=$?
   [[ "$result" == 37 && -z $(jobs -pr) ]] || return 1
   grep -Fq 'Test install step. Still waiting' "$fixture/terminal" || return 1

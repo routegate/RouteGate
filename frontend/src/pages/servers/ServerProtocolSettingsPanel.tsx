@@ -506,7 +506,7 @@ export function ServerProtocolSettingsPanel({
           {wireGuardSettingsMutation.isError && <div className="form-message form-message-error">{t('protocolSettings.protocolSaveError')}</div>}
           {wireGuardSettingsMutation.isSuccess && !updateSettingsMutation.isSuccess && <div className="form-message">{t('protocolSettings.saved')}</div>}
           <p className="protocol-settings-hint">{copy.appliedHint}</p>
-          <div className="form-actions">
+          <div className="form-actions protocol-settings-links">
             <Link className="text-link" to={`/vpn-accounts?create=1&server=${encodeURIComponent(serverId)}`}>{t('vpnAccounts.createAction')} →</Link>
             <Link className="text-link" to={`/servers/${encodeURIComponent(serverId)}/deployments`}>{t('serverWorkspace.deployments')} →</Link>
           </div>

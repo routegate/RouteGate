@@ -141,6 +141,10 @@
   margin-bottom: 16px;
 }
 
+.protocol-settings-links {
+  margin-block-end: 8px;
+}
+
 .protocol-port-warning {
   background: rgba(245, 158, 11, 0.08);
   border: 1px solid rgba(245, 158, 11, 0.24);
