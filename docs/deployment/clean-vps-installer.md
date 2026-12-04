@@ -281,7 +281,7 @@ Interrupted-install secrets are temporarily stored under:
 /var/lib/routegate-installer/
 ```
 
-These files are root-only. If a RouteGate-owned installation is marked `installing`, re-running the same command for the same domain resumes with preserved installer secrets. After successful verification, transient secrets are deleted and state becomes `complete`.
+These files are root-only. An installation marked `installing` records the resolved release version and the verified archive SHA-256. To resume, rerun the installer for the same domain and exact release archive. If `latest` has advanced, pass the recorded version explicitly. Older interrupted installs without a recorded checksum require recovery review before retrying. After successful verification, transient secrets are deleted and state becomes `complete`.
 
 When state is `complete`, running the installer again performs health/idempotency checks and exits without reinstalling the platform or rotating credentials.
 

@@ -28,6 +28,7 @@ ROUTEGATE_WORK_DIR=""
 ROUTEGATE_ARCH=""
 ROUTEGATE_RESOLVED_VERSION=""
 ROUTEGATE_BUNDLE_NAME=""
+ROUTEGATE_BUNDLE_SHA256=""
 ROUTEGATE_PUBLIC_IPV4=""
 ROUTEGATE_DB_PASSWORD=""
 ROUTEGATE_RUNTIME_DB_PASSWORD=""
@@ -585,21 +586,27 @@ state_value() {
   sed -n "s/^${key}=//p" "$ROUTEGATE_STATE_FILE" | head -n1
 }
 
-write_install_state_status() {
-  local status=$1
-  local version=${2:-${ROUTEGATE_RESOLVED_VERSION:-${ROUTEGATE_VERSION}}}
-  install -d -m 0755 /etc/routegate
-  install -m 0600 /dev/null "$ROUTEGATE_STATE_FILE"
-  cat >"$ROUTEGATE_STATE_FILE" <<EOF_STATE
+write_install_state_status() (
+  local status=$1 version=$2 directory temporary timestamp
+  [[ "$ROUTEGATE_BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]] || return 1
+  timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+  directory=$(dirname -- "$ROUTEGATE_STATE_FILE") || return 1
+  install -d -m 0755 "$directory" || return 1
+  temporary=$(mktemp "${ROUTEGATE_STATE_FILE}.XXXXXX") || return 1
+  trap 'rm -f -- "$temporary"' EXIT
+  cat >"$temporary" <<EOF_STATE || return 1
 STATUS=${status}
 DOMAIN=${ROUTEGATE_DOMAIN}
 VERSION=${version}
 ARCH=${ROUTEGATE_ARCH}
 PROMETHEUS_MANAGED=${ROUTEGATE_INSTALL_PROMETHEUS}
-UPDATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+BUNDLE_SHA256=${ROUTEGATE_BUNDLE_SHA256}
+UPDATED_AT=${timestamp}
 EOF_STATE
-  chmod 0600 "$ROUTEGATE_STATE_FILE"
-}
+  sync -f "$temporary" || return 1
+  mv -fT -- "$temporary" "$ROUTEGATE_STATE_FILE" || return 1
+  sync -f "$directory"
+)
 
 verify_existing_install() {
   local installed_domain installed_status installed_prometheus
@@ -885,8 +892,22 @@ detect_conflicts() {
 }
 
 initialize_install_state() {
-  if [[ "$ROUTEGATE_RESUME_INSTALL" == "0" ]]; then
-    write_install_state_status installing "$ROUTEGATE_VERSION"
+  [[ "$ROUTEGATE_BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]] ||
+    die "Release bundle SHA-256 is unavailable; refusing to create installation state."
+  if [[ "$ROUTEGATE_RESUME_INSTALL" == "1" ]]; then
+    local previous_version previous_checksum
+    previous_version=$(state_value VERSION || true)
+    previous_checksum=$(state_value BUNDLE_SHA256 || true)
+    [[ "$previous_version" != latest && "$previous_checksum" =~ ^[a-f0-9]{64}$ ]] &&
+      validate_release_version "$previous_version" ||
+      die "Interrupted installation has no pinned release version and SHA-256; review its state before recovery."
+    [[ "$previous_version" == "$ROUTEGATE_RESOLVED_VERSION" ]] ||
+      die "Interrupted installation requires release $previous_version. Use the original version and verified bundle."
+    [[ "$previous_checksum" == "$ROUTEGATE_BUNDLE_SHA256" ]] ||
+      die "Interrupted installation requires the original release bundle SHA-256."
+  else
+    write_install_state_status installing "$ROUTEGATE_RESOLVED_VERSION" ||
+      die "Cannot record installation state."
   fi
   install -d -m 0700 "$ROUTEGATE_STATE_DIR"
 }
@@ -1072,10 +1093,19 @@ resolve_release_version() {
     return 0
   fi
 
+  local -a read_tag
+  if command -v jq >/dev/null 2>&1; then
+    read_tag=(jq -er '.tag_name | strings')
+  elif command -v python3 >/dev/null 2>&1; then
+    read_tag=(python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+  else
+    die "Resolving latest requires jq or Python 3. Pass an explicit --version to use a pinned release."
+  fi
   ROUTEGATE_RESOLVED_VERSION=$(curl -fsSL --max-time 30 \
-    "https://api.github.com/repos/${ROUTEGATE_REPOSITORY}/releases/latest" \
-    | jq -er '.tag_name') \
-    || die "No published RouteGate release could be resolved."
+    "https://api.github.com/repos/${ROUTEGATE_REPOSITORY}/releases/latest" | "${read_tag[@]}") ||
+    die "No published RouteGate release could be resolved."
+  [[ "$ROUTEGATE_RESOLVED_VERSION" != latest ]] && validate_release_version "$ROUTEGATE_RESOLVED_VERSION" ||
+    die "GitHub returned an invalid release version."
 }
 
 artifact_urls() {
@@ -1134,7 +1164,8 @@ verify_bundle_checksum() {
   [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] \
     || die "No valid SHA-256 entry for ${bundle_name} was found."
   actual=$(sha256sum "$bundle_path" | awk '{print $1}')
-  [[ "$actual" == "$expected" ]] || die "Release bundle checksum verification failed."
+  [[ "$actual" == "${expected,,}" ]] || die "Release bundle checksum verification failed."
+  ROUTEGATE_BUNDLE_SHA256="$actual"
   log "Release bundle checksum verified."
 }
 
@@ -1746,7 +1777,8 @@ remove_bootstrap_environment() {
 }
 
 write_install_state() {
-  write_install_state_status complete "$ROUTEGATE_RESOLVED_VERSION"
+  write_install_state_status complete "$ROUTEGATE_RESOLVED_VERSION" ||
+    die "Cannot finalize installation state."
   rm -f "$ROUTEGATE_SECRETS_FILE"
 }
 
@@ -1895,12 +1927,14 @@ main() {
   set_install_stage dns_preflight
   validate_dns
   confirm_installation
-  initialize_install_state
-  set_install_stage dependencies
-  install_dependencies
-  load_or_create_secrets
+  # Pin the verified archive before package, service and ownership changes.
   set_install_stage bundle
   prepare_bundle
+  initialize_install_state
+  set_install_stage installer_secrets
+  load_or_create_secrets
+  set_install_stage dependencies
+  install_dependencies
   set_install_stage platform_files
   install_files
 

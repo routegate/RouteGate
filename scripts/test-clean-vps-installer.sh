@@ -257,6 +257,88 @@ test_checksum_verification() {
       _ "$ROOT_DIR/install.sh" "$ROUTEGATE_LOG_FILE" "$bundle" "$checksums" "$bundle_name"
 }
 
+test_install_bundle_resume_identity() (
+  local fixture="$TEST_TMP/bundle-resume" stage bundle checksums original digest entry
+  stage="$fixture/stage"
+  bundle="$fixture/routegate-v0.2.0-rc.2-linux-amd64.tar.gz"
+  checksums="$fixture/SHA256SUMS"
+  original="$fixture/original.tar.gz"
+  mkdir -p "$stage"/{bin,manager/migrations,frontend,systemd,nginx,tools,metadata}
+  for entry in bin/routegate-manager bin/routegate-migrate bin/routegate-agent frontend/index.html \
+    systemd/routegate-manager.service systemd/routegate-agent.service nginx/routegate.conf.example \
+    tools/routegate-recovery tools/release_manifest.py tools/routegate-update-bootstrap.sh \
+    tools/routegate-update-core.sh tools/routegate-update-role.sh tools/routegate-update-transaction.sh \
+    tools/routegate-update-verified.sh; do
+    printf 'fixture\n' >"$stage/$entry"
+  done
+  cat >"$stage/metadata/manifest.env" <<'EOF_TEST_MANIFEST'
+FORMAT_VERSION=1
+VERSION=v0.2.0-rc.2
+OS=linux
+ARCH=amd64
+EOF_TEST_MANIFEST
+  tar -czf "$bundle" -C "$stage" .
+  cp "$bundle" "$original"
+  (cd "$fixture" && sha256sum "${bundle##*/}" >"$checksums")
+  digest=$(cut -d' ' -f1 "$checksums")
+  ROUTEGATE_STATE_FILE="$fixture/etc/install-state.env"
+  ROUTEGATE_STATE_DIR="$fixture/state"
+  ROUTEGATE_DOMAIN=routegate.example
+  ROUTEGATE_ARCH=amd64
+  ROUTEGATE_INSTALL_PROMETHEUS=0
+  ROUTEGATE_VERSION=latest
+  ROUTEGATE_RESUME_INSTALL=0
+  ROUTEGATE_BUNDLE_FILE="$bundle"
+  ROUTEGATE_CHECKSUM_FILE="$checksums"
+
+  prepare_and_record() (
+    trap cleanup EXIT
+    prepare_bundle || exit 1
+    initialize_install_state || exit 1
+  )
+
+  # Archive integrity and exact resume identity are separate checks.
+  printf '%s\n' corrupt >>"$bundle"
+  if prepare_and_record >/dev/null 2>&1; then return 1; fi
+  [[ ! -e "$ROUTEGATE_STATE_FILE" && ! -e "$ROUTEGATE_STATE_DIR" ]] || return 1
+  cp "$original" "$bundle"
+  prepare_and_record || return 1
+  [[ $(state_value VERSION) == v0.2.0-rc.2 &&
+     $(state_value BUNDLE_SHA256) == "$digest" &&
+     $(stat -c %a "$ROUTEGATE_STATE_FILE") == 600 ]] || return 1
+  cp "$ROUTEGATE_STATE_FILE" "$fixture/saved.state"
+
+  ROUTEGATE_RESUME_INSTALL=1
+  printf 'different bytes under the same release version\n' >"$stage/frontend/index.html"
+  tar -czf "$bundle" -C "$stage" .
+  (cd "$fixture" && sha256sum "${bundle##*/}" >"$checksums")
+  local output
+  if output=$(prepare_and_record 2>&1); then return 1; fi
+  [[ "$output" == *'requires the original release bundle SHA-256'* ]] || return 1
+  cmp -s "$fixture/saved.state" "$ROUTEGATE_STATE_FILE" || return 1
+
+  cp "$original" "$bundle"
+  (cd "$fixture" && sha256sum "${bundle##*/}" >"$checksums")
+  sed -i '/^BUNDLE_SHA256=/d' "$ROUTEGATE_STATE_FILE"
+  if output=$(prepare_and_record 2>&1); then return 1; fi
+  [[ "$output" == *'no pinned release version and SHA-256'* ]] || return 1
+  sed 's/^VERSION=.*/VERSION=v0.2.0-rc.1/' "$fixture/saved.state" >"$ROUTEGATE_STATE_FILE"
+  if output=$(prepare_and_record 2>&1); then return 1; fi
+  [[ "$output" == *'requires release v0.2.0-rc.1'* ]] || return 1
+  cp "$fixture/saved.state" "$ROUTEGATE_STATE_FILE"
+  prepare_and_record || return 1
+  cmp -s "$fixture/saved.state" "$ROUTEGATE_STATE_FILE"
+)
+
+test_release_gate_precedes_mutations() (
+  local main_body gate_line ownership_line dependency_line
+  main_body=$(sed -n '/^main() {/,/^}/p' "$ROOT_DIR/install.sh")
+  gate_line=$(grep -n '^  prepare_bundle$' <<<"$main_body" | cut -d: -f1)
+  ownership_line=$(grep -n '^  initialize_install_state$' <<<"$main_body" | cut -d: -f1)
+  dependency_line=$(grep -n '^  install_dependencies$' <<<"$main_body" | cut -d: -f1)
+  ((gate_line < ownership_line && ownership_line < dependency_line))
+)
+
 test_piped_entrypoint_guard() {
   local guard
   guard=$(tail -n 3 "$ROOT_DIR/install.sh" | head -n1)
@@ -628,6 +710,8 @@ test_validation_helpers
 test_argument_parsing
 test_artifact_urls
 test_checksum_verification
+assert_true "bundle gate precedes installation state and packages" test_release_gate_precedes_mutations
+assert_true "installer initializes and resumes only the exact verified release archive" test_install_bundle_resume_identity
 test_archive_entry_policy
 test_piped_entrypoint_guard
 test_setup_url_contract

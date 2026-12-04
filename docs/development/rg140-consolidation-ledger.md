@@ -244,6 +244,23 @@ The three publication and deploy scripts share the down-migration inventory and 
 
 Remaining release acceptance includes an update from the published services to actual candidate binaries, interruption and traffic continuity during Hybrid updates, and clean-host DNS/TLS acceptance. The protected revocation path still requires controlled provisioning of separate signer/coordinator authority and an authorized production transport. Historical branches remain sources for the dependency and semantic duplicate review.
 
+## Installer archive identity — 4 December 2026
+
+The candidate restores the early archive gate from the #719/#791 review
+line. The installer verifies the checksum and the bundle contract before
+writing installation ownership state or installing packages. Once verified,
+the resolved version and checksum are published together in the private
+installation state. A resume must match both fields before package or service
+changes. An older interrupted state missing either field requires manual
+review. Completed installations retain their separate idempotency path.
+
+The isolated test uses actual tar archives and checksum files. It checks
+rejection of a corrupt archive, a different valid archive with the same
+version, and a state without a checksum. It also checks that the original
+archive resumes with the same recorded state. This closes the archive gate
+regression while public DNS/ACME, external client and reboot acceptance
+remain independently tracked in #715.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes
