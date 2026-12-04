@@ -269,6 +269,11 @@ Installer log:
 /var/log/routegate-installer.log
 ```
 
+Long operations show their name, the path to the detailed log and a waiting
+message every 15 seconds. The elapsed time indicates how long the installer has
+been waiting for that operation. The terminal reports completion when the
+operation succeeds.
+
 Installation ownership/state:
 
 ```text

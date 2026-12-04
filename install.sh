@@ -97,6 +97,35 @@ log() {
   fi
 }
 
+run_with_install_progress() {
+  local label=$1
+  shift
+  local started=$SECONDS reporter result=0 parent=$BASHPID
+  log "$label. Detailed output: $ROUTEGATE_LOG_FILE"
+  (
+    # A reporter must not retain the host-operation locks.
+    exec 8>&- 9>&-
+    local timer
+    trap 'if [[ -n "${timer:-}" ]]; then kill "$timer" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    while kill -0 "$parent" 2>/dev/null; do
+      sleep 15 &
+      timer=$!
+      wait "$timer" || exit 0
+      unset timer
+      kill -0 "$parent" 2>/dev/null || exit 0
+      log "$label. Still waiting ($((SECONDS - started))s elapsed)."
+    done
+  ) &
+  reporter=$!
+  "$@" >>"$ROUTEGATE_LOG_FILE" 2>&1 || result=$?
+  kill "$reporter" 2>/dev/null || true
+  wait "$reporter" 2>/dev/null || true
+  if ((result == 0)); then
+    log "$label. Done ($((SECONDS - started))s)."
+  fi
+  return "$result"
+}
+
 warn() {
   local message="$*"
   printf '[RouteGate] WARNING: %s\n' "$message" >&2
@@ -1077,7 +1106,6 @@ prepare_prometheus_package_install() {
 }
 
 install_dependencies() {
-  log "Installing platform dependencies."
   export DEBIAN_FRONTEND=noninteractive
   local packages=()
   mapfile -t packages < <(platform_packages)
@@ -1086,8 +1114,11 @@ install_dependencies() {
     prepare_prometheus_package_install
   fi
 
-  apt-get update >>"$ROUTEGATE_LOG_FILE" 2>&1
-  if ! apt-get install -y "${packages[@]}" >>"$ROUTEGATE_LOG_FILE" 2>&1; then
+  if ! run_with_install_progress "Refreshing Ubuntu package indexes" apt-get update; then
+    cleanup_prometheus_install_mask
+    die "Failed to refresh Ubuntu package indexes."
+  fi
+  if ! run_with_install_progress "Downloading and configuring Ubuntu packages" apt-get install -y "${packages[@]}"; then
     cleanup_prometheus_install_mask
     die "Failed to install required platform dependencies."
   fi
@@ -1567,14 +1598,13 @@ configure_nginx_and_tls() {
   wait_for_url "http://${ROUTEGATE_DOMAIN}/api/admin/health" 30 2 \
     || die "HTTP preflight failed before requesting the TLS certificate."
 
-  log "Requesting and configuring the Let's Encrypt certificate."
-  certbot --nginx \
+  run_with_install_progress "Requesting and configuring the Let's Encrypt certificate" certbot --nginx \
     --non-interactive \
     --agree-tos \
     --redirect \
     --no-eff-email \
     --email "$ROUTEGATE_EMAIL" \
-    -d "$ROUTEGATE_DOMAIN" >>"$ROUTEGATE_LOG_FILE" 2>&1
+    -d "$ROUTEGATE_DOMAIN"
 
   install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
   cat >/etc/letsencrypt/renewal-hooks/deploy/routegate-nginx-reload <<'EOF_CERTIFICATE_HOOK'
@@ -1854,8 +1884,7 @@ bootstrap_trusted_updater() {
   local helper="$source_dir/tools/routegate-update-bootstrap.sh"
   [[ -f "$helper" && ! -L "$helper" ]] || die "Release bundle is missing the trusted updater bootstrap helper."
 
-  log "Bootstrapping the local trusted updater boundary."
-  env -u RG_UPDATE_ROOT bash "$helper" \
+  run_with_install_progress "Preparing the trusted updater" env -u RG_UPDATE_ROOT bash "$helper" \
     || die "Trusted updater bootstrap failed. The platform remains installed, but this node is not update-ready."
 }
 
@@ -1952,10 +1981,11 @@ main() {
   set_install_stage postgresql
   configure_postgresql "$ROUTEGATE_DB_PASSWORD"
   set_install_stage database_schema
-  initialize_manager_schema "$ROUTEGATE_DB_PASSWORD" >>"$ROUTEGATE_LOG_FILE" 2>&1 \
+  run_with_install_progress "Initializing the PostgreSQL schema" initialize_manager_schema "$ROUTEGATE_DB_PASSWORD" \
     || die "Database schema initialization failed; Manager was not started."
   set_install_stage database_runtime
-  prepare_manager_runtime_login >>"$ROUTEGATE_LOG_FILE" 2>&1 || die "Runtime database authentication failed; Manager was not started."
+  run_with_install_progress "Checking the Manager database login" prepare_manager_runtime_login \
+    || die "Runtime database authentication failed; Manager was not started."
   set_install_stage manager
   write_manager_environment "$ROUTEGATE_DB_PASSWORD" "$ROUTEGATE_ADMIN_PASSWORD"
   start_manager

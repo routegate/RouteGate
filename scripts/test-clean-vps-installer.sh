@@ -7,6 +7,24 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=install.sh
 source "$ROOT_DIR/install.sh"
 
+test_logged_install_progress() (
+  local fixture="$TEST_TMP/install-progress" result=0
+  mkdir -p "$fixture/bin"
+  printf '#!/bin/sh\nexec /bin/sleep .02\n' >"$fixture/bin/sleep"
+  chmod +x "$fixture/bin/sleep"
+  export PATH="$fixture/bin:$PATH"
+  ROUTEGATE_LOG_FILE="$fixture/install.log"
+  touch "$ROUTEGATE_LOG_FILE"
+  run_with_install_progress "Test install step" bash -c '/bin/sleep .15; echo private-output; exit 37' \
+    >"$fixture/terminal" || result=$?
+  [[ "$result" == 37 && -z $(jobs -pr) ]] || return 1
+  grep -Fq 'Test install step. Still waiting' "$fixture/terminal" || return 1
+  grep -Fxq 'private-output' "$ROUTEGATE_LOG_FILE" || return 1
+  if grep -Eq 'private-output|Done' "$fixture/terminal"; then return 1; fi
+  run_with_install_progress "Successful install step" true >"$fixture/success" || return 1
+  grep -Fq 'Successful install step. Done' "$fixture/success"
+)
+
 test_missing_resume_secrets() (
   ROUTEGATE_RESUME_INSTALL=1
   ROUTEGATE_SECRETS_FILE="$TEST_TMP/missing-secrets"
@@ -721,6 +739,7 @@ test_argument_parsing
 test_artifact_urls
 test_checksum_verification
 assert_true "bundle gate precedes installation state and packages" test_release_gate_precedes_mutations
+assert_true "long install stages report waiting, preserve failures and keep command output private" test_logged_install_progress
 assert_true "installer initializes and resumes only the exact verified release archive" test_install_bundle_resume_identity
 test_archive_entry_policy
 test_piped_entrypoint_guard
