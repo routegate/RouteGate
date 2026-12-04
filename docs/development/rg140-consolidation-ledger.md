@@ -280,6 +280,26 @@ sing-box on the installed Hybrid, checks Hiddify and v2rayNG subscription
 delivery through the installed nginx, and confirms rejected configuration and
 a runtime restart preserve the applied connection and real client traffic.
 
+## Hybrid update and interruption acceptance — 4 December 2026
+
+The published-schema Backend CI test now starts the actual candidate Manager
+and Agent built from source, checks their running executables, and verifies a
+fresh heartbeat. Its systemd fixture restores the published v0.2.0-rc.2
+pair and database after TERM. A separate loopback SOCKS stream stays open
+through that cycle.
+
+The updater toolchain test sends TERM during the Hybrid health check, after
+both candidate binaries are installed. It runs the real update transaction
+with disposable service and database stubs, requires exit 143, checks
+database restore was called and the baseline files returned, and retries the
+same bundle successfully.
+
+External acceptance in #715 still needs public DNS and ACME, a real reboot,
+and a real client using an existing subscription across an update and rollback
+on an isolated host. The Backend fixture uses dedicated systemd units and a
+separate loopback proxy. The native Hybrid install test exercises real Reality
+traffic on the fresh installation.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes

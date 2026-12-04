@@ -321,12 +321,13 @@ run_vpn_transaction() {
       --role vpn
 }
 
-run_management_transaction() {
+run_control_plane_transaction() {
   local root=$1
   local bundle=$2
   local backup_root=$3
   local stub_dir=$4
   local transaction=${5:-"$ROOT_DIR/scripts/routegate-update-transaction.sh"}
+  local role=${6:-management}
   local sha
   sha=$(sha256sum "$bundle" | awk '{print $1}')
 
@@ -340,7 +341,7 @@ run_management_transaction() {
       --bundle "$bundle" \
       --sha256 "$sha" \
       --commit "$COMMIT" \
-      --role management
+      --role "$role"
 }
 
 test_transaction_promotes_toolchain_after_vpn_health() {
@@ -373,7 +374,7 @@ test_management_transaction_promotes_dispatch_units() {
   make_management_stubs "$stubs"
   make_transaction_bundle "$bundle" management-new valid
 
-  run_management_transaction "$root" "$bundle" "$backups" "$stubs" >/dev/null
+  run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" >/dev/null
 
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-management-new'
   assert_file_contains "$root/usr/local/sbin/routegate-credential-recovery" 'credential-recovery-management-new'
@@ -421,12 +422,12 @@ fi
 EOF_DATE
   chmod 0755 "$stubs/date"
 
-  run_management_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
+  run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
   [[ ! -e "$recovery" && ! -L "$recovery" ]] || fail "pre-feature updater unexpectedly delivered the recovery command"
   cmp -s "$ROOT_DIR/scripts/routegate-update-core.sh" "$tool_dir/routegate-update-core.sh"
   sudo grep -Fxq -- 'manager-old' "$snapshot/routegate-manager" || fail "first snapshot lost the original Manager"
 
-  run_management_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
+  run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "$tool_dir/routegate-update-transaction.sh" >/dev/null
   [[ -x "$recovery" ]] || fail "promoted updater did not deliver the recovery command"
   assert_file_contains "$recovery" 'credential-recovery-bridge'
   sudo grep -Fxq -- 'manager-old' "$snapshot/routegate-manager" || fail "first snapshot lost the original Manager"
@@ -444,12 +445,12 @@ test_management_transaction_restores_dispatch_units_on_toolchain_validation_fail
   make_transaction_bundle "$trusted_bundle" trusted valid
   make_transaction_bundle "$broken_bundle" broken invalid
 
-  run_management_transaction "$root" "$trusted_bundle" "$TMP_DIR/management-trusted-backups" "$stubs" >/dev/null
+  run_control_plane_transaction "$root" "$trusted_bundle" "$TMP_DIR/management-trusted-backups" "$stubs" >/dev/null
   assert_file_contains "$root/etc/systemd/system/routegate-update-dispatch.socket" 'trusted'
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-trusted'
   assert_file_contains "$root/usr/local/sbin/routegate-credential-recovery" 'credential-recovery-trusted'
 
-  if run_management_transaction "$root" "$broken_bundle" "$TMP_DIR/management-broken-backups" "$stubs" >/dev/null 2>&1; then
+  if run_control_plane_transaction "$root" "$broken_bundle" "$TMP_DIR/management-broken-backups" "$stubs" >/dev/null 2>&1; then
     fail "Management transaction with invalid promoted toolchain unexpectedly succeeded"
   fi
 
@@ -473,14 +474,14 @@ test_management_transaction_restores_legacy_update_only_boundary() {
   make_transaction_bundle "$trusted_bundle" legacy-trusted valid
   make_transaction_bundle "$broken_bundle" legacy-broken invalid
 
-  run_management_transaction "$root" "$trusted_bundle" "$TMP_DIR/management-legacy-trusted-backups" "$stubs" >/dev/null
+  run_control_plane_transaction "$root" "$trusted_bundle" "$TMP_DIR/management-legacy-trusted-backups" "$stubs" >/dev/null
   sudo rm -f \
     "$root/etc/systemd/system/routegate-maintenance-dispatch.socket" \
     "$root/etc/systemd/system/routegate-maintenance-dispatch@.service" \
     "$root/usr/local/lib/routegate/update/routegate-maintenance-dispatch.py" \
     "$root/usr/local/sbin/routegate-credential-recovery"
 
-  if run_management_transaction "$root" "$broken_bundle" "$TMP_DIR/management-legacy-broken-backups" "$stubs" >/dev/null 2>&1; then
+  if run_control_plane_transaction "$root" "$broken_bundle" "$TMP_DIR/management-legacy-broken-backups" "$stubs" >/dev/null 2>&1; then
     fail "Management transaction with legacy update-only boundary unexpectedly succeeded"
   fi
 
@@ -492,6 +493,52 @@ test_management_transaction_restores_legacy_update_only_boundary() {
     || fail "legacy update-only rollback retained the new maintenance dispatcher"
   [[ ! -e "$root/usr/local/sbin/routegate-credential-recovery" ]] \
     || fail "legacy rollback retained the new recovery command"
+}
+
+test_hybrid_transaction_rolls_back_on_term_during_health_check() {
+  local root="$TMP_DIR/hybrid-term-root"
+  local bundle="$TMP_DIR/hybrid-term.tar.gz"
+  local backups="$TMP_DIR/hybrid-term-backups"
+  local stubs="$TMP_DIR/hybrid-term-stubs"
+  local log="$TMP_DIR/hybrid-term.log"
+  local rc=0
+
+  populate_management_host "$root"
+  populate_vpn_host "$root"
+  make_management_stubs "$stubs"
+  make_transaction_bundle "$bundle" hybrid-term valid
+  cat >"$stubs/curl" <<'EOF_CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+root=$RG_UPDATE_ROOT
+marker="${0%/*}/term-sent"
+if [[ ! -e "$marker" ]] &&
+  grep -Fxq 'manager-hybrid-term' "$root/usr/local/bin/routegate-manager" &&
+  grep -Fxq 'agent-hybrid-term' "$root/usr/local/bin/routegate-agent"; then
+  touch "$marker"
+  kill -TERM "$PPID"
+fi
+EOF_CURL
+  cat >"$stubs/pg_restore" <<'EOF_PG_RESTORE'
+#!/usr/bin/env bash
+touch "${0%/*}/database-restored"
+EOF_PG_RESTORE
+
+  run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "" hybrid >"$log" 2>&1 || rc=$?
+  if [[ "$rc" != 143 ]]; then
+    cat "$log" >&2
+    fail "interrupted Hybrid transaction exited $rc instead of 143"
+  fi
+  [[ -f "$stubs/term-sent" ]] || fail "health check did not interrupt the updater after both binaries were installed"
+  [[ -f "$stubs/database-restored" ]] || fail "interrupted Hybrid rollback skipped database restore"
+  assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-old'
+  assert_file_contains "$root/usr/local/bin/routegate-agent" 'agent-old'
+  assert_file_contains "$root/var/www/routegate/index.html" 'frontend-old'
+  [[ ! -e "$root/usr/local/sbin/routegate-credential-recovery" ]] || fail "interrupted Hybrid rollback left the new recovery command"
+
+  run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "" hybrid >/dev/null
+  assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-hybrid-term'
+  assert_file_contains "$root/usr/local/bin/routegate-agent" 'agent-hybrid-term'
 }
 
 test_transaction_rolls_back_platform_and_absent_toolchain_on_validation_failure() {
@@ -551,6 +598,7 @@ test_management_transaction_promotes_dispatch_units
 test_management_reapplies_bundle_after_updater_upgrade
 test_management_transaction_restores_dispatch_units_on_toolchain_validation_failure
 test_management_transaction_restores_legacy_update_only_boundary
+test_hybrid_transaction_rolls_back_on_term_during_health_check
 test_transaction_rolls_back_platform_and_absent_toolchain_on_validation_failure
 test_transaction_rejects_writable_trusted_verifier_before_mutation
 
