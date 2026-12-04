@@ -353,7 +353,8 @@ def setup_target(stack, work, hybrid):
         run("nginx", "-t")
         run("systemctl", "reload", "nginx")
         run("curl", "--fail", "--silent", "--show-error", "--max-time", "10",
-            "--retry", "3", "--retry-connrefused", "--noproxy", "*",
+            "--retry", "5", "--retry-delay", "1", "--retry-max-time", "8",
+            "--retry-all-errors", "--noproxy", "*", "--resolve", f"{TARGET}:443:127.0.0.1",
             "--cacert", str(cert), f"https://{TARGET}/")
         return
     tls_log = stack.enter_context(open(work / "reality-target.log", "wb"))
