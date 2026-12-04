@@ -262,6 +262,19 @@ archive resumes with the same recorded state. This closes the archive gate
 regression while public DNS/ACME, external client and reboot acceptance
 remain independently tracked in #715.
 
+## Native Hybrid installation and recovery CI — 4 December 2026
+
+Reuses the clean-host rehearsal from `3fd270ba` and consumes the verified
+amd64 artifact already built by CI. A separate Ubuntu 24.04 runner invokes
+the packaged installer, rejects a bad checksum before APT or service
+changes, and resumes the same archive after a one-time test certificate
+issuance failure. The test activates the administrator through nginx HTTPS,
+restarts the installed systemd services and waits for PostgreSQL to record
+a fresh authenticated heartbeat from the same Agent. It also re-runs the
+completed installer and checks state and credentials remain identical.
+The certificate authority is local to the runner. Public DNS, Let's Encrypt,
+an external VPN client and reboot remain part of #715 acceptance.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes

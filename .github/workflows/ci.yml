@@ -473,6 +473,7 @@ jobs:
             scripts/test-agent-installer.sh \
             scripts/test-attestation-verifier-runtime.sh \
             scripts/test-clean-vps-installer.sh \
+            scripts/hybrid-disposable-installer-e2e.sh \
             scripts/test-grafana-installer.sh \
             scripts/test-production-like-preflight.sh \
             scripts/test-production-like-update-manager.sh \
@@ -503,6 +504,7 @@ jobs:
             scripts/routegate-update-verified.sh \
             scripts/test-attestation-verifier-runtime.sh \
             scripts/test-grafana-installer.sh \
+            scripts/hybrid-disposable-installer-e2e.sh \
             scripts/test-production-like-preflight.sh \
             scripts/test-production-like-update-manager.sh \
             scripts/test-recovery-tool.sh \
@@ -637,6 +639,27 @@ jobs:
             ${{ runner.temp }}/routegate-dist/release-manifest.json
           if-no-files-found: error
           retention-days: 7
+
+  hybrid-installation:
+    name: Clean Hybrid install and resume
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Download the verified bundle from this run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: routegate-${{ github.event.pull_request.head.sha || github.sha }}-linux-amd64
+          path: ${{ runner.temp }}/routegate-hybrid-dist
+      - name: Install, resume and restart the native services
+        run: scripts/hybrid-disposable-installer-e2e.sh "$RUNNER_TEMP/routegate-hybrid-dist"
 
   remote-node-bootstrap:
     name: Manager command to Reality traffic

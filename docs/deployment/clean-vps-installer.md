@@ -322,6 +322,15 @@ The release workflow verifies SHA-256 checksums and required bundle structure be
 
 Both amd64 and arm64 bundles are published to keep the native packaging contract multi-architecture. **The v0.1.0 Clean VPS installation support boundary is Ubuntu 24.04 LTS amd64**, because that is the architecture that completed the production-like clean-host E2E acceptance.
 
+The **Clean Hybrid install and resume** CI job takes the verified amd64 bundle and
+packaged installer from the same workflow run. It runs them on a fresh Ubuntu
+24.04 runner and checks checksum rejection before APT changes, recovery after a
+simulated certificate issuance failure, administrator activation over HTTPS,
+idempotent re-run, and an authenticated Agent heartbeat after restarting
+PostgreSQL, nginx, Manager and Agent. HTTPS uses a local certificate authority.
+Public DNS, Let's Encrypt, an external VPN client and a full host reboot are
+tracked in [#715](https://github.com/routegate/RouteGate/issues/715).
+
 ## Security boundaries
 
 - Manager listens only on loopback and is exposed through nginx/HTTPS.
