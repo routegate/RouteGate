@@ -898,9 +898,10 @@ initialize_install_state() {
     local previous_version previous_checksum
     previous_version=$(state_value VERSION || true)
     previous_checksum=$(state_value BUNDLE_SHA256 || true)
-    [[ "$previous_version" != latest && "$previous_checksum" =~ ^[a-f0-9]{64}$ ]] &&
-      validate_release_version "$previous_version" ||
+    if [[ "$previous_version" == latest || ! "$previous_checksum" =~ ^[a-f0-9]{64}$ ]] ||
+        ! validate_release_version "$previous_version"; then
       die "Interrupted installation has no pinned release version and SHA-256; review its state before recovery."
+    fi
     [[ "$previous_version" == "$ROUTEGATE_RESOLVED_VERSION" ]] ||
       die "Interrupted installation requires release $previous_version. Use the original version and verified bundle."
     [[ "$previous_checksum" == "$ROUTEGATE_BUNDLE_SHA256" ]] ||
@@ -1104,8 +1105,9 @@ resolve_release_version() {
   ROUTEGATE_RESOLVED_VERSION=$(curl -fsSL --max-time 30 \
     "https://api.github.com/repos/${ROUTEGATE_REPOSITORY}/releases/latest" | "${read_tag[@]}") ||
     die "No published RouteGate release could be resolved."
-  [[ "$ROUTEGATE_RESOLVED_VERSION" != latest ]] && validate_release_version "$ROUTEGATE_RESOLVED_VERSION" ||
+  if [[ "$ROUTEGATE_RESOLVED_VERSION" == latest ]] || ! validate_release_version "$ROUTEGATE_RESOLVED_VERSION"; then
     die "GitHub returned an invalid release version."
+  fi
 }
 
 artifact_urls() {
