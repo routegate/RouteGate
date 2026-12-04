@@ -503,7 +503,19 @@ def exercise(work, manager, hybrid=False):
             run("systemctl", "is-active", "sing-box")
             run("curl", "--fail", "--silent", "--show-error", "--max-time", "10",
                 "--noproxy", "*", f"https://{HYBRID_DOMAIN}/api/admin/health")
-            traffic(origin.server_port)
+            # Type=simple can report active before sing-box accepts a new
+            # client connection, so wait for the actual tunnel to carry data.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    traffic(origin.server_port)
+                    break
+                except RuntimeError as error:
+                    if time.monotonic() >= deadline:
+                        diagnostic = traffic_diagnostics(work, client)
+                        raise RuntimeError(f"VPN did not recover after restart: {error} ({diagnostic})") from None
+                    time.sleep(1)
+            require(active_hash() == before_hash, "Runtime restart altered the applied configuration")
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             print("[hybrid-vpn-e2e] Admin HTTPS, both device subscriptions and VPN traffic passed after sing-box restart.", flush=True)
