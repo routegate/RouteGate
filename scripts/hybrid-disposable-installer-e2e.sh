@@ -276,8 +276,9 @@ grep -Fq 'RouteGate is already installed and healthy.' "$work/idempotent"
 log "PASS: clean Hybrid installation, resume, HTTPS setup, service restart and persistent Agent heartbeat."
 
 log "Checking subscriptions and real VLESS traffic on the installed Hybrid."
-sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config" >"$work/server.id"
-[[ $(cat "$work/server.id") =~ ^[a-f0-9-]{36}$ ]] || die "Installed Agent did not persist a server ID."
+server_id=$(sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config")
+[[ "$server_id" =~ ^[a-f0-9-]{36}$ ]] || die "Installed Agent did not persist a server ID."
+printf '%s\n' "$server_id" >"$work/server.id"
 sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted ROUTEGATE_E2E_ISOLATED=1 \
   PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/remote-node-vpn-e2e.py" \
   --work-dir "$work" --manager http://127.0.0.1:8080 --hybrid
