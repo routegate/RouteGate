@@ -136,14 +136,15 @@ systemctl reload nginx
 CERTBOT
 chmod 0700 "$work/bin/certbot"
 
-run_installer() {
+run_installer() (
   local bundle=$1 checksum=$2 output=$3
+  exec >"$output" 2>&1 || exit 1
   sudo -n env "PATH=$work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     "ROUTEGATE_HYBRID_FIXTURE=$work" "NO_PROXY=$NO_PROXY" "no_proxy=$no_proxy" \
     bash "$dist/install.sh" --domain "$domain" --email "$email" --admin-email "$email" \
     --server-name "$domain" --version "$version" --bundle-file "$bundle" \
-    --checksum-file "$checksum" --without-prometheus --yes >"$output" 2>&1
-}
+    --checksum-file "$checksum" --without-prometheus --yes
+)
 
 show_failed_stage() {
   # Print only the stage label. Installer output can contain activation secrets.
@@ -218,8 +219,8 @@ setup_url=$(sudo -n sed -n 's/^Setup URL: //p' "$credentials")
 [[ "$setup_url" == "https://$domain/setup#token="* ]] || die "Invalid setup URL in the recovery file."
 setup_token=${setup_url#*#token=}
 inspect_payload=$(printf '%s' "$setup_token" | jq -Rs '{token:.}')
-jq -e --arg email "$email" '.email == $email' \
-  < <(api_post auth/initial-setup/inspect --fail <<<"$inspect_payload") >/dev/null ||
+api_post auth/initial-setup/inspect --fail <<<"$inspect_payload" |
+  jq -e --arg email "$email" '.email == $email' >/dev/null ||
   die "Setup token is not bound to the expected administrator."
 new_password="RouteGate-CI-$(openssl rand -hex 14)!"
 activation=$(printf '%s\n%s\n' "$setup_token" "$new_password" |
