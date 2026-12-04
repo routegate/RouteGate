@@ -3,6 +3,8 @@
   --rg-space-surface-y: 18px;
   --rg-space-compact-x: 14px;
   --rg-space-compact-y: 12px;
+  --rg-space-control: 8px;
+  --rg-space-form-block: 12px;
 }
 
 /* Keep text and controls away from the borders of primary application surfaces. */
@@ -87,6 +89,19 @@
 
 .form-message {
   padding: 11px 13px;
+  overflow-wrap: anywhere;
+}
+
+/* In a vertical form, the container owns spacing between fields, actions
+   and conditional feedback. A message entering the flow needs no margin. */
+.form-content-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--rg-space-form-block);
+}
+
+.form-content-flow > :where(h2, h3, p, .panel-header, .form-message, fieldset) {
+  margin-block: 0;
 }
 
 /* Keep full panel padding; give table rows their own horizontal inset instead. */

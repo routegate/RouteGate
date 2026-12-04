@@ -33,7 +33,6 @@
   display: grid;
   gap: 20px;
   grid-template-columns: minmax(0, 1fr) auto;
-  margin-bottom: 18px;
   padding: 18px;
 }
 
@@ -108,11 +107,6 @@
   color: #e2e8f0;
   font-size: 17px;
   font-weight: 800;
-  margin: 0 0 8px;
-}
-
-.protocol-advanced-settings > .panel-subtitle {
-  margin-bottom: 16px;
 }
 
 .protocol-editing-selector {
@@ -123,7 +117,6 @@
   display: grid;
   gap: 10px;
   justify-items: start;
-  margin-bottom: 16px;
 }
 
 .protocol-current-default {
@@ -137,14 +130,6 @@
   margin-left: 12px;
 }
 
-.protocol-settings-feedback {
-  margin-bottom: 16px;
-}
-
-.protocol-settings-links {
-  margin-block-end: 8px;
-}
-
 .protocol-port-warning {
   background: rgba(245, 158, 11, 0.08);
   border: 1px solid rgba(245, 158, 11, 0.24);
@@ -152,7 +137,6 @@
   color: #fbbf24;
   font-size: 13px;
   line-height: 1.5;
-  margin-bottom: 14px;
   padding: 11px 13px;
 }
 
@@ -161,7 +145,6 @@
   flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-start;
-  margin-top: 16px;
   max-width: 1040px;
 }
 
@@ -176,7 +159,6 @@
   color: #94a3b8;
   font-size: 12px;
   line-height: 1.5;
-  margin: 12px 0 0;
   max-width: 1040px;
 }
 
@@ -187,7 +169,6 @@
   flex-wrap: wrap;
   font-size: 13px;
   gap: 14px;
-  margin-top: 18px;
   max-width: 1040px;
   padding-top: 14px;
 }

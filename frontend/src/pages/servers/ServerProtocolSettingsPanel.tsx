@@ -438,7 +438,7 @@ export function ServerProtocolSettingsPanel({
       {settingsQuery.isError && <div className="form-message form-message-error">{t('protocolSettings.protocolLoadError')}</div>}
 
       {settingsQuery.data && (
-        <section className="protocol-advanced-settings">
+        <section className="protocol-advanced-settings form-content-flow">
           <h3>{copy.advanced}</h3>
           <p className="panel-subtitle">{copy.advancedDescription}</p>
           <div className="protocol-choice">
@@ -506,13 +506,13 @@ export function ServerProtocolSettingsPanel({
           {wireGuardSettingsMutation.isError && <div className="form-message form-message-error">{t('protocolSettings.protocolSaveError')}</div>}
           {wireGuardSettingsMutation.isSuccess && !updateSettingsMutation.isSuccess && <div className="form-message">{t('protocolSettings.saved')}</div>}
           <p className="protocol-settings-hint">{copy.appliedHint}</p>
-          <div className="form-actions protocol-settings-links">
+          <div className="form-actions">
             <Link className="text-link" to={`/vpn-accounts?create=1&server=${encodeURIComponent(serverId)}`}>{t('vpnAccounts.createAction')} →</Link>
             <Link className="text-link" to={`/servers/${encodeURIComponent(serverId)}/deployments`}>{t('serverWorkspace.deployments')} →</Link>
           </div>
 
         {updateSettingsMutation.isError && (
-          <div className="form-message form-message-error protocol-settings-feedback">
+          <div className="form-message form-message-error">
             {mutationErrorMessage(updateSettingsMutation.error, t('protocolSettings.protocolSaveError'))}
           </div>
         )}

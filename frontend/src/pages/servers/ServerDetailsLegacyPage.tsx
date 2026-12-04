@@ -1031,7 +1031,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
 
       </div>
       <div className="server-workspace-domain" hidden={activeSection !== 'deployments'}>
-      <div className="panel admin-table-panel">
+      <div className="panel admin-table-panel form-content-flow">
         <div className="panel-header">
           <div>
             <div className="panel-title">{t('serverDetails.configVersions')}</div>
@@ -1227,7 +1227,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
         )}
       </div>
 
-      <div className="panel admin-table-panel">
+      <div className="panel admin-table-panel form-content-flow">
         <div className="panel-header">
           <div>
             <div className="panel-title">{t('serverDetails.applyJobs')}</div>
