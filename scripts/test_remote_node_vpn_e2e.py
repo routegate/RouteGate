@@ -119,6 +119,18 @@ class VPNContinuationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 e2e.traffic(12345)
 
+    def test_device_subscription_cannot_leave_the_fixture_origin(self):
+        for url in ("https://example.test/sub/private-token",
+                    f"https://test@{e2e.HYBRID_DOMAIN}/sub/private-token",
+                    f"https://{e2e.HYBRID_DOMAIN}/sub/private-token?destination=example.test"):
+            with patch.object(e2e, "build_opener") as opener:
+                with self.assertRaisesRegex(RuntimeError, "isolated HTTPS origin") as caught:
+                    e2e.check_subscription(url, "Hiddify")
+                opener.assert_not_called()
+                self.assertNotIn("private-token", str(caught.exception))
+        self.assertIsNone(e2e.NoRedirect().redirect_request(
+            None, None, 302, "Found", {}, "https://example.test/sub/private-token"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -260,7 +260,7 @@ done
 fresh_heartbeat || die "PostgreSQL did not record a fresh authenticated heartbeat for the installed Agent."
 https /api/admin/health >/dev/null
 printf '%s' "$new_password" | jq -Rs --arg email "$email" '{login:$email,password:.}' |
-  api_post auth/login --fail | jq -e '.token | length > 0' >/dev/null ||
+  api_post auth/login --fail | jq -er '.token | strings | select(length > 0)' >"$work/admin.token" ||
   die "Administrator login failed after restarting the stack."
 unset new_password
 
@@ -274,3 +274,10 @@ grep -Fq 'RouteGate is already installed and healthy.' "$work/idempotent"
 [[ $(sudo -n sha256sum "$state" "$agent_config" "$credentials") == "$state_before" ]] ||
   die "Re-running the completed installer changed state or credentials."
 log "PASS: clean Hybrid installation, resume, HTTPS setup, service restart and persistent Agent heartbeat."
+
+log "Checking subscriptions and real VLESS traffic on the installed Hybrid."
+sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config" >"$work/server.id"
+[[ $(cat "$work/server.id") =~ ^[a-f0-9-]{36}$ ]] || die "Installed Agent did not persist a server ID."
+sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted ROUTEGATE_E2E_ISOLATED=1 \
+  PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/remote-node-vpn-e2e.py" \
+  --work-dir "$work" --manager http://127.0.0.1:8080 --hybrid

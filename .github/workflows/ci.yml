@@ -645,7 +645,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     needs: installer
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -658,7 +658,7 @@ jobs:
         with:
           name: routegate-${{ github.event.pull_request.head.sha || github.sha }}-linux-amd64
           path: ${{ runner.temp }}/routegate-hybrid-dist
-      - name: Install, resume and restart the native services
+      - name: Install and resume Hybrid, then verify subscriptions and VPN traffic
         run: scripts/hybrid-disposable-installer-e2e.sh "$RUNNER_TEMP/routegate-hybrid-dist"
 
   remote-node-bootstrap:

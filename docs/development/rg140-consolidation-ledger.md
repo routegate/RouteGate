@@ -275,6 +275,11 @@ completed installer and checks state and credentials remain identical.
 The certificate authority is local to the runner. Public DNS, Let's Encrypt,
 an external VPN client and reboot remain part of #715 acceptance.
 
+The native job also reuses the registered-Agent data-plane rehearsal. It runs
+sing-box on the installed Hybrid, checks Hiddify and v2rayNG subscription
+delivery through the installed nginx, and confirms rejected configuration and
+a runtime restart preserve the applied connection and real client traffic.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes

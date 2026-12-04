@@ -18,10 +18,11 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 TARGET = "reality-target.routegate.test"
 BAD_TARGET = "nx.routegate.invalid"
+HYBRID_DOMAIN = "routegate-hybrid-ci.invalid"
 MARKER = b"routegate-real-reality-data-plane\n"
 
 
@@ -285,27 +286,104 @@ def traffic(port, proxy_port=10808):
     require(body == MARKER, "VPN traffic did not reach the isolated origin")
 
 
-def exercise(work, manager):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def check_subscription(url, user_agent, link=None):
+    parsed = urlsplit(url)
+    require(parsed.scheme == "https" and parsed.netloc == HYBRID_DOMAIN
+            and re.fullmatch(r"/sub/[A-Za-z0-9_-]+", parsed.path)
+            and not parsed.query and not parsed.fragment,
+            "Device subscription is outside the isolated HTTPS origin")
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    request = Request(url, headers={"User-Agent": user_agent})
+    try:
+        try:
+            response = opener.open(request, timeout=15)
+        except HTTPError as error:
+            response = error
+        with response:
+            status = response.code
+            headers = response.headers
+            body = response.read(16385)
+    except (URLError, OSError):
+        raise RuntimeError("Local HTTPS subscription request failed") from None
+    require(len(body) <= 16384, "Device subscription response exceeds test budget")
+    expected = 503 if link is None else 200
+    require(status == expected, f"Device subscription HTTP {status}; expected {expected}")
+    require(headers.get_all("Referrer-Policy") == ["no-referrer"],
+            "Device subscription referrer policy is missing or duplicated")
+    if link is None:
+        require(b"vless://" not in body.lower(), "Unapplied subscription contains a VLESS profile")
+        return
+    require(headers.get("Cache-Control") == "no-store, max-age=0"
+            and headers.get("X-RouteGate-Delivery-Format") == "base64"
+            and headers.get("X-RouteGate-Protocols") == "vless",
+            "Applied subscription headers do not match the portable VLESS contract")
+    try:
+        profile = base64.b64decode(body, validate=True).decode("utf-8").strip()
+    except ValueError:
+        raise RuntimeError("Device subscription is not valid UTF-8 Base64") from None
+    require(profile == link, "Device subscription differs from the last applied profile")
+
+
+def setup_target(stack, work, hybrid):
+    # Hosts entry exists only on the disposable runner, never on a node.
+    with open("/etc/hosts", "a", encoding="utf-8") as hosts:
+        hosts.write(f"\n127.0.0.1 {TARGET}\n")
+    cert, key = work / "reality.crt", work / "reality.key"
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", f"/CN={TARGET}", "-addext", f"subjectAltName=DNS:{TARGET}",
+        "-keyout", str(key), "-out", str(cert))
+    if hybrid:
+        # Hybrid already has a real nginx admin listener on TCP 443.
+        site = Path("/etc/nginx/sites-enabled/routegate-reality-ci")
+        with site.open("x", encoding="utf-8") as config:
+            config.write(
+                f"server {{\n"
+                f"    listen 443 ssl;\n"
+                f"    server_name {TARGET};\n"
+                f"    ssl_certificate {cert};\n"
+                f"    ssl_certificate_key {key};\n"
+                f"    location / {{ return 204; }}\n"
+                f"}}\n"
+            )
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        run("curl", "--fail", "--silent", "--show-error", "--max-time", "10",
+            "--retry", "3", "--retry-connrefused", "--noproxy", "*",
+            "--cacert", str(cert), f"https://{TARGET}/")
+        return
+    tls_log = stack.enter_context(open(work / "reality-target.log", "wb"))
+    tls = subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:443",
+                            "-cert", str(cert), "-key", str(key), "-tls1_3", "-www"],
+                           stdout=tls_log, stderr=tls_log)
+    stack.callback(stop, tls)
+    wait_listener(443, tls)
+
+
+def exercise(work, manager, hybrid=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
     os.umask(0o077)
+    if hybrid:
+        require(work.parent == Path("/home/runner/work/_temp")
+                and re.fullmatch(r"routegate-hybrid\.[A-Za-z0-9]+", work.name)
+                and not work.is_symlink(),
+                "Hybrid acceptance requires the disposable installer workspace")
     api = API(manager, (work / "admin.token").read_text().strip())
     server = (work / "server.id").read_text().strip()
     base = "/api/v1/servers/" + server
+    if hybrid:
+        require(api.call("GET", base).get("deploymentRole") == "hybrid",
+                "Installed server is not Hybrid")
+        require(not Path("/etc/sing-box/config.json").exists(),
+                "Hybrid runner already has a VPN runtime configuration")
+        api.call("PATCH", base, {"publicIp": "127.0.0.1"})
     with ExitStack() as stack:
-        # Hosts entry exists only on the disposable runner, never on a node.
-        with open("/etc/hosts", "a", encoding="utf-8") as hosts:
-            hosts.write(f"\n127.0.0.1 {TARGET}\n")
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", f"/CN={TARGET}", "-addext", f"subjectAltName=DNS:{TARGET}",
-            "-keyout", str(work / "reality.key"), "-out", str(work / "reality.crt"))
-        tls_log = stack.enter_context(open(work / "reality-target.log", "wb"))
-        tls = subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:443",
-                                "-cert", str(work / "reality.crt"),
-                                "-key", str(work / "reality.key"), "-tls1_3", "-www"],
-                               stdout=tls_log, stderr=tls_log)
-        stack.callback(stop, tls)
-        wait_listener(443, tls)
+        setup_target(stack, work, hybrid)
         origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
         stack.callback(origin.server_close)
         thread = threading.Thread(target=origin.serve_forever, daemon=True)
@@ -346,12 +424,25 @@ def exercise(work, manager):
         require(not os.path.lexists(install_intent),
                 "Successful VPN Core installation retained runtime mutation intent")
         print("[remote-vpn-e2e] sing-box installation completed; admission released.", flush=True)
-        api.call("POST", base + "/protocol-settings/recommended", {"serverName": TARGET})
+        recommended = api.call("POST", base + "/protocol-settings/recommended", {"serverName": TARGET})
+        if hybrid:
+            require(recommended.get("vless", {}).get("port") == 8443,
+                    "Hybrid recommended VLESS port conflicts with nginx HTTPS")
         account = api.call("POST", "/api/v1/vpn-accounts",
                            {"displayName": "Reality E2E", "serverId": server}, expected=201)
         account_base = "/api/v1/vpn-accounts/" + account["id"]
         api.call("POST", account_base + "/activate", {})
         api.call("GET", account_base + "/client-connection", expected=409)
+        subscriptions = {}
+        if hybrid:
+            for client, platform in (("Hiddify", "ios"), ("v2rayNG", "android")):
+                device = api.call("POST", account_base + "/devices", {
+                    "name": f"CI {client}", "clientType": client.lower(), "deviceType": platform,
+                }, expected=201)
+                subscriptions[client] = device["subscriptionUrl"]
+                check_subscription(subscriptions[client], client)
+            require(len(set(subscriptions.values())) == len(subscriptions),
+                    "Hybrid devices received the same subscription bearer")
 
         def render_apply(expected):
             rendered = api.call("POST", base + "/config/render", {}, expected=201)
@@ -370,6 +461,8 @@ def exercise(work, manager):
                 "Served Reality name differs from the applied fixture")
         active_config = json.loads(Path("/etc/sing-box/config.json").read_text())
         verify_client_binding(config, active_config)
+        for client_name, url in subscriptions.items():
+            check_subscription(url, client_name, link)
         print("[remote-vpn-e2e] Served client matches applied UUID, flow, SNI, short ID, port and derived Reality public key.", flush=True)
         client_path = work / "vpn-client.json"
         client_path.write_text(json.dumps(config))
@@ -402,15 +495,27 @@ def exercise(work, manager):
         traffic(origin.server_port)
         api.call("PATCH", base + "/protocol-settings", {"realityServerName": TARGET})
         print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
+        if hybrid:
+            for client_name, url in subscriptions.items():
+                check_subscription(url, client_name, link)
+            run("systemctl", "restart", "sing-box")
+            run("systemctl", "is-active", "sing-box")
+            run("curl", "--fail", "--silent", "--show-error", "--max-time", "10",
+                "--noproxy", "*", f"https://{HYBRID_DOMAIN}/api/admin/health")
+            traffic(origin.server_port)
+            for client_name, url in subscriptions.items():
+                check_subscription(url, client_name, link)
+            print("[hybrid-vpn-e2e] Admin HTTPS, both device subscriptions and VPN traffic passed after sing-box restart.", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--manager", required=True)
+    parser.add_argument("--hybrid", action="store_true")
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager)
+        exercise(args.work_dir, args.manager, args.hybrid)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)

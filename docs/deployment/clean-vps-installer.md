@@ -327,7 +327,11 @@ packaged installer from the same workflow run. It runs them on a fresh Ubuntu
 24.04 runner and checks checksum rejection before APT changes, recovery after a
 simulated certificate issuance failure, administrator activation over HTTPS,
 idempotent re-run, and an authenticated Agent heartbeat after restarting
-PostgreSQL, nginx, Manager and Agent. HTTPS uses a local certificate authority.
+PostgreSQL, nginx, Manager and Agent. The same installed Hybrid then runs the
+shared Reality traffic test through the real Agent and sing-box. It verifies
+that two separate device subscription URLs serve the last applied VLESS profile
+over nginx and that a rejected config and sing-box restart preserve both
+subscriptions and actual VPN traffic. HTTPS uses a local certificate authority.
 Public DNS, Let's Encrypt, an external VPN client and a full host reboot are
 tracked in [#715](https://github.com/routegate/RouteGate/issues/715).
 
