@@ -304,7 +304,10 @@ EOF_TEST_MANIFEST
   [[ ! -e "$ROUTEGATE_STATE_FILE" && ! -e "$ROUTEGATE_STATE_DIR" ]] || return 1
   cp "$original" "$bundle"
   # A failure generating credentials must leave no interrupted ownership state.
-  if (od() { return 1; }; prepare_and_record) >/dev/null 2>&1; then return 1; fi
+  mkdir "$fixture/commands"
+  printf '#!/bin/sh\nexit 1\n' >"$fixture/commands/od"
+  chmod +x "$fixture/commands/od"
+  if PATH="$fixture/commands:$PATH" prepare_and_record >/dev/null 2>&1; then return 1; fi
   [[ ! -e "$ROUTEGATE_STATE_FILE" && ! -e "$ROUTEGATE_SECRETS_FILE" ]] || return 1
   prepare_and_record || return 1
   [[ $(stat -c %a "$ROUTEGATE_SECRETS_FILE") == 600 ]] || return 1
