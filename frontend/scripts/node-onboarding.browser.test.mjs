@@ -188,6 +188,12 @@ for (const success of [false, true]) {
         const previous = page.locator('.server-config-choice').filter({ hasText: 'v1' });
         await previous.getByText('Current', { exact: true }).waitFor();
         assert.equal(await page.locator('.server-deployment-job-detail').getByRole('link', { name: 'Protocol Settings →' }).getAttribute('href'), `/protocol-settings/${id}`);
+        const recovery = page.locator('.server-deployment-job-detail .form-message');
+        const explanation = await recovery.locator('p').boundingBox();
+        const links = recovery.locator('.form-actions');
+        const actions = await links.boundingBox();
+        assert.ok(actions.y - explanation.y - explanation.height >= 8, 'space above recovery links');
+        assert.equal(await links.getByRole('link').count(), 2);
       }
       const reads = requests.filter(item => item.path.endsWith('/config/apply-jobs')).length;
       await new Promise(resolve => setTimeout(resolve, 2500));

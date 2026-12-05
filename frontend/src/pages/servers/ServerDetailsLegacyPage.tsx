@@ -1293,10 +1293,12 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
                     </summary>
                     <div className="server-deployment-job-detail">
                       {job.status === 'failed' && (
-                        <div className="form-message form-message-error">
+                        <div className="form-message form-message-error form-content-flow">
                           <p>{t(job.resultPayload?.failedStage === 'validate' ? 'serverDetails.deploymentNodeValidationFailed' : 'serverDetails.deploymentApplyFailed')}</p>
-                          <Link className="text-link" to={`/protocol-settings/${encodeURIComponent(serverId)}`}>{t('navigation.protocolSettings')} →</Link>{' '}
-                          <Link className="text-link" to={sectionPath('connection')}>{t('serverWorkspace.connection')} →</Link>
+                          <div className="form-actions">
+                            <Link className="text-link" to={`/protocol-settings/${encodeURIComponent(serverId)}`}>{t('navigation.protocolSettings')} →</Link>
+                            <Link className="text-link" to={sectionPath('connection')}>{t('serverWorkspace.connection')} →</Link>
+                          </div>
                         </div>
                       )}
                       <DetailRow label={t('serverDetails.versionIdentifier')}>{job.configVersionId}</DetailRow>
