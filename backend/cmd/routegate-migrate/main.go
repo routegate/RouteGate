@@ -153,7 +153,7 @@ func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bo
 		return err
 	}
 	if installDispatch {
-		if err = db.InstallHeldDispatchSchema(ctx, owner, runtimeUser); err != nil {
+		if err = db.InstallHeldDispatchSchema(ctx, owner, runtimeUser, "migrations"); err != nil {
 			return err
 		}
 	}

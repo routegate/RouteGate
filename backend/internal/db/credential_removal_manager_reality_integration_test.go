@@ -67,6 +67,14 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal("requires disposable routegate_ci", err)
 	}
 	runtime, runtimeUser := heldIssuanceRuntime(t, f)
+	// An incomplete catalog must fail before installing any protected objects.
+	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, t.TempDir()); !errors.Is(err, ErrExternalMigrationIncomplete) {
+		t.Fatalf("expected protected schema install to reject an incomplete catalog, got %v", err)
+	}
+	var schemaExists bool
+	if err := f.pool.QueryRow(f.ctx, "SELECT to_regnamespace('routegate_dispatch') IS NOT NULL").Scan(&schemaExists); err != nil || schemaExists {
+		t.Fatal("refused install left a protected schema or could not verify its absence", err)
+	}
 	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
 	if migrator == "" {
 		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")

@@ -9,13 +9,14 @@ import (
 )
 
 // Keep the tested SQL as the single source for the owner-only installation.
+//
 //go:embed testdata/held_dispatch/issuance.up.sql testdata/held_dispatch/exchange.up.sql testdata/held_dispatch/retirement.up.sql testdata/held_dispatch/terminal.up.sql testdata/held_dispatch/recovery.up.sql
 var heldDispatchSQL embed.FS
 
 // InstallHeldDispatchSchema installs the complete protected schema in one
-// transaction. The caller must first verify the canonical migration history
-// and the separate Manager runtime connection.
-func InstallHeldDispatchSchema(ctx context.Context, owner *pgxpool.Pool, runtimeUser string) error {
+// transaction, after verifying the owner-visible migration history. The
+// caller must first verify the separate Manager runtime connection.
+func InstallHeldDispatchSchema(ctx context.Context, owner *pgxpool.Pool, runtimeUser, migrationsDir string) error {
 	tx, err := owner.Begin(ctx)
 	if err != nil {
 		return err
@@ -33,6 +34,9 @@ func InstallHeldDispatchSchema(ctx context.Context, owner *pgxpool.Pool, runtime
 		return ErrUnseparatedMigrationCredentials
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog, public, pg_temp"); err != nil {
+		return err
+	}
+	if err := RequireAppliedMigrations(ctx, tx, migrationsDir); err != nil {
 		return err
 	}
 	for _, step := range []string{"issuance", "exchange", "retirement", "terminal", "recovery"} {
