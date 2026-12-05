@@ -2,7 +2,30 @@
 
 Status: **security prerequisite / NO-GO for executable dispatch**, November 2026.
 
-## Current integration checkpoint — 23 November 2026
+## Deployment boundary at the 5 December 2026 checkpoint
+
+The dedicated migrator installs the protected schema atomically after checking
+the canonical migration catalog through both database connections. The
+ordinary Manager runtime login remains outside the protected namespace. The
+disposable PostgreSQL/systemd rehearsal uses the existing Coordinator,
+independent dispatch and traffic-verification keys, and an explicitly
+mounted Agent exchange. See [CI on `4baf00e8`](https://github.com/routegate/RouteGate/actions/runs/47458934125).
+
+Production activation is still blocked. The production Manager router omits
+the held exchange. The rehearsal uses the database owner pool on the trusted
+side. The issuance function relies on its caller to verify the signature
+before invoking the SQL writer. Granting ordinary Manager or an Agent-facing
+exchange login access to that writer would cross the approval boundary.
+
+Before enabling the production path, provision the trust anchors and separate
+the Agent exchange login from the trusted issuance and terminal writers.
+Acceptance must exercise deny-by-default access from both ordinary Manager
+and the exchange login, followed by the existing signed issue, Agent result,
+independent verification and terminal replay scenario with the deployed
+identities. Keep the protected schema outside the numbered migration catalog
+until the deployment arrangement is accepted.
+
+## Historical integration checkpoint — 23 November 2026
 
 Fresh installs now provision separate migration-owner and Manager runtime
 logins, and installer/update/restore database round trips pass CI 3108 at
