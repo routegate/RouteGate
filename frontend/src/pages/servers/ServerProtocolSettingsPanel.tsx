@@ -426,7 +426,7 @@ export function ServerProtocolSettingsPanel({
     : isWireGuard ? copy.wireGuardReason : null;
 
   return (
-    <form className="panel protocol-settings-panel" onSubmit={handleSubmit}>
+    <form className="panel protocol-settings-panel form-content-flow" onSubmit={handleSubmit}>
       <div className="panel-header">
         <div>
           <div className="panel-title">{t('protocolSettings.protocolSettingsTitle')}</div>
