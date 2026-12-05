@@ -1135,7 +1135,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
               const canDeleteConfigVersion = !isCurrentConfig && !version.pinned && !hasActiveDeployment;
 
               return (
-                <section className="server-config-detail" key={version.id} aria-label={t('serverDetails.selectedVersion', { version: version.version })}>
+                <section className="server-config-detail form-content-flow" key={version.id} aria-label={t('serverDetails.selectedVersion', { version: version.version })}>
                   <h3>{t('serverDetails.selectedVersion', { version: version.version })}</h3>
                   <div className="timestamp-stack">
                     <StatusBadge status={version.status} />

@@ -149,6 +149,10 @@ test('rendering displays static validation reasons and the account prerequisite'
   try {
     await page.getByRole('button', { name: 'Render config', exact: true }).click();
     await page.getByText('Fixture: missing inbound account credentials', { exact: true }).waitFor();
+    const detail = page.locator('.server-config-detail');
+    const feedback = await detail.locator('.form-message').boundingBox();
+    const actions = await detail.locator('.table-actions').boundingBox();
+    assert.ok(actions.y - feedback.y - feedback.height >= 8, 'space below validation feedback');
     await page.getByText('Validation failed. Correct the settings and render a new version.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Apply', exact: true }).isDisabled(), true);
     await page.getByText('An active VPN account must be assigned', { exact: false }).waitFor();
