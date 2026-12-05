@@ -426,7 +426,7 @@ export function ServerProtocolSettingsPanel({
     : isWireGuard ? copy.wireGuardReason : null;
 
   return (
-    <form className="panel protocol-settings-panel" onSubmit={handleSubmit}>
+    <form className="panel protocol-settings-panel form-content-flow" onSubmit={handleSubmit}>
       <div className="panel-header">
         <div>
           <div className="panel-title">{t('protocolSettings.protocolSettingsTitle')}</div>
@@ -438,7 +438,7 @@ export function ServerProtocolSettingsPanel({
       {settingsQuery.isError && <div className="form-message form-message-error">{t('protocolSettings.protocolLoadError')}</div>}
 
       {settingsQuery.data && (
-        <section className="protocol-advanced-settings">
+        <section className="protocol-advanced-settings form-content-flow">
           <h3>{copy.advanced}</h3>
           <p className="panel-subtitle">{copy.advancedDescription}</p>
           <div className="protocol-choice">
@@ -512,7 +512,7 @@ export function ServerProtocolSettingsPanel({
           </div>
 
         {updateSettingsMutation.isError && (
-          <div className="form-message form-message-error protocol-settings-feedback">
+          <div className="form-message form-message-error">
             {mutationErrorMessage(updateSettingsMutation.error, t('protocolSettings.protocolSaveError'))}
           </div>
         )}

@@ -130,6 +130,14 @@ class FrontendStaticTests(unittest.TestCase):
         with self.assertRaises(frontend.DeploymentRefused):
             frontend.read_archive(self.bundle, REV, digest)
 
+    def test_workflow_serializes_frontend_publication_with_host_updates(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/production-like-ops.yml").read_text()
+        self.assertIn(
+            "sudo -n flock -w 600 /run/lock/routegate-production-like.lock "
+            "flock -n /run/lock/routegate-update.lock python3 '$remote_runner' '$FRONTEND_COMMIT'",
+            workflow,
+        )
+
     def test_script_never_controls_services_or_database(self):
         script = SCRIPT.read_text()
         for forbidden in ("systemctl", "pg_restore", "psql", "nginx -s", "routegate-agent", "sing-box", "subprocess.run"):

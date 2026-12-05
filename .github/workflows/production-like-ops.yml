@@ -385,6 +385,10 @@ jobs:
           core_fail=$8
           core_redeploy=$9
           ops_script=${10}
+          # Hold one lock for the entire cycle, including validations between deploys.
+          # shellcheck disable=SC1090
+          source "$core_fail"
+          rg_update_acquire_production_like_lock direct
           forced_log=$(mktemp /tmp/routegate-forced-rollback.XXXXXX.log)
           trap 'rm -f "$forced_log"' EXIT
 
@@ -392,7 +396,7 @@ jobs:
           bash "$ops_script" validate
 
           set +e
-          bash "$deploy_script" "$target_sha" "$bundle_fail" "$bundle_sha" "$fail_validate" "$core_fail" >"$forced_log" 2>&1
+          bash "$deploy_script" --inherit-host-lock "$target_sha" "$bundle_fail" "$bundle_sha" "$fail_validate" "$core_fail" >"$forced_log" 2>&1
           forced_rc=$?
           set -e
           cat "$forced_log"
@@ -415,7 +419,7 @@ jobs:
           bash "$ops_script" validate
 
           printf '[rollback-cycle] clean redeploy starting\n'
-          bash "$deploy_script" "$target_sha" "$bundle_redeploy" "$bundle_sha" "$validate_script" "$core_redeploy"
+          bash "$deploy_script" --inherit-host-lock "$target_sha" "$bundle_redeploy" "$bundle_sha" "$validate_script" "$core_redeploy"
 
           printf '[rollback-cycle] post-redeploy validation starting\n'
           bash "$ops_script" validate
@@ -493,7 +497,7 @@ jobs:
             set +e
             if ((copied == 1)); then
               "${SSH[@]}" "$ROUTEGATE_USER@$ROUTEGATE_HOST" \
-                "sudo flock -w 600 /run/lock/routegate-production-like.lock python3 '${remote_files[0]}' '$MANAGER_COMMIT' '${remote_files[1]}' '${remote_files[2]}' '${remote_files[3]}' '$BOOTSTRAP_CHECKSUMS_SHA'" >"$output_file" 2>&1
+                "sudo flock -w 600 /run/lock/routegate-production-like.lock flock -n /run/lock/routegate-update.lock python3 '${remote_files[0]}' '$MANAGER_COMMIT' '${remote_files[1]}' '${remote_files[2]}' '${remote_files[3]}' '$BOOTSTRAP_CHECKSUMS_SHA'" >"$output_file" 2>&1
               rc=$?
             else
               printf '[routegate-bootstrap] ERROR: could not copy publication files; nothing was changed\n' >"$output_file"
@@ -517,7 +521,7 @@ jobs:
             set +e
             if (( copied == 1 )); then
               "${SSH[@]}" "$ROUTEGATE_USER@$ROUTEGATE_HOST" \
-                "sudo -n flock -w 600 /run/lock/routegate-production-like.lock python3 '$remote_runner' '$FRONTEND_COMMIT' '$remote_bundle' '$FRONTEND_SHA'" >"$output_file" 2>&1
+                "sudo -n flock -w 600 /run/lock/routegate-production-like.lock flock -n /run/lock/routegate-update.lock python3 '$remote_runner' '$FRONTEND_COMMIT' '$remote_bundle' '$FRONTEND_SHA'" >"$output_file" 2>&1
               rc=$?
             else
               printf '[routegate-frontend] RESULT=failed stage=copy\n' >"$output_file"

@@ -24,6 +24,7 @@ BACKUP_ROOT=${RG_UPDATE_BACKUP_ROOT:-/root/routegate-backups}
 WORK_DIR=""
 BACKUP_DIR=""
 DB_URL=""
+DB_BASELINE_SCHEMA=""
 ROLE=""
 TARGET_ARCH=""
 MUTATED=0
@@ -415,7 +416,7 @@ rollback() {
   if [[ "$MUTATED" == "1" && -n "$BACKUP_DIR" && -n "$ROLE" ]]; then
     log "failure stage=$STAGE; starting role-aware rollback"
 
-    rg_update_restore_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL" "$DB_MAY_BE_MUTATED" \
+    rg_update_restore_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL" "$DB_MAY_BE_MUTATED" "$DB_BASELINE_SCHEMA" \
       || platform_rollback_rc=$?
     rg_update_restore_toolchain_backup "$BACKUP_DIR" \
       || toolchain_rollback_rc=$?
@@ -455,7 +456,7 @@ rollback() {
 
 acquire_lock() {
   install -d -m 0755 "$(dirname "$LOCK_FILE")"
-  exec 9>"$LOCK_FILE"
+  exec 9>>"$LOCK_FILE"
   flock -n 9 || die "another RouteGate host update transaction is already running"
 }
 
@@ -494,6 +495,19 @@ require_role_commands() {
   fi
 }
 
+allocate_backup_path() {
+  local prefix suffix=0 timestamp
+  timestamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
+  prefix="${BACKUP_ROOT%/}/update-${ROLE}-${EXPECTED_COMMIT}-$timestamp"
+  BACKUP_DIR=$prefix
+  # A reapply can begin in the same second. The host lock serializes callers,
+  # so a suffix preserves both backups without waiting for the clock.
+  while [[ -e "$BACKUP_DIR" || -L "$BACKUP_DIR" ]]; do
+    suffix=$((suffix + 1))
+    BACKUP_DIR="$prefix.$suffix"
+  done
+}
+
 main() {
   if [[ "$OPERATION" == "--help" || "$OPERATION" == "-h" || -z "$OPERATION" ]]; then
     usage
@@ -514,6 +528,9 @@ main() {
   ROLE=$(rg_update_resolve_role "$REQUESTED_ROLE") || exit 1
   require_role_commands "$ROLE" || exit 1
   log "resolved role=$ROLE arch=$TARGET_ARCH"
+  if rg_update_role_has_management "$ROLE"; then
+    rg_update_require_no_credential_conversion
+  fi
 
   STAGE=toolchain_preflight
   validate_trusted_toolchain_security
@@ -533,12 +550,18 @@ main() {
   validate_dispatch_candidate "$ROLE" "$WORK_DIR"
 
   if rg_update_role_has_management "$ROLE"; then
-    DB_URL=$(rg_update_read_manager_database_url)
+    DB_URL=$(rg_update_read_administrative_database_url)
+    DB_BASELINE_SCHEMA=$(rg_update_read_database_schema "$DB_URL")
   fi
 
   STAGE=backup
-  BACKUP_DIR="${BACKUP_ROOT%/}/update-${ROLE}-${EXPECTED_COMMIT}-$(date -u +%Y%m%dT%H%M%SZ)"
+  allocate_backup_path
   rg_update_create_role_backup "$ROLE" "$BACKUP_DIR" "$DB_URL"
+  if rg_update_role_has_management "$ROLE"; then
+    [[ $(rg_update_read_database_schema "$DB_URL") == "$DB_BASELINE_SCHEMA" ]] ||
+      die "database schema changed while creating the update backup"
+    printf '%s\n' "$DB_BASELINE_SCHEMA" > "$BACKUP_DIR/database-schema"
+  fi
   rg_update_create_toolchain_backup "$BACKUP_DIR"
   create_dispatch_units_backup "$ROLE" "$BACKUP_DIR"
   trap rollback ERR

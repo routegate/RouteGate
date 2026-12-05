@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -36,6 +38,11 @@ func New(cfg config.Config, logger *slog.Logger) *App {
 func (a *App) Start(ctx context.Context) error {
 	a.logger.Info("starting RouteGate Manager", "env", a.cfg.Env, "addr", a.cfg.HTTPAddr)
 
+	migrationMode := strings.ToLower(strings.TrimSpace(a.cfg.DatabaseMigrationMode))
+	if err := checkStartupLatch("/var/lib/routegate-credential-mode", migrationMode == "external"); err != nil {
+		return err
+	}
+
 	pool, err := db.Connect(ctx, a.cfg.DatabaseURL, a.logger)
 	if err != nil {
 		return err
@@ -43,8 +50,27 @@ func (a *App) Start(ctx context.Context) error {
 
 	a.pool = pool
 
-	if err := db.Migrate(ctx, pool, "migrations", a.logger); err != nil {
-		return err
+	if migrationMode != "external" {
+		// Refuse startup DDL when the protected schema requires external migrations.
+		if err := db.CheckHeldDispatchStartup(ctx, pool, false); err != nil {
+			return err
+		}
+	}
+
+	switch migrationMode {
+	case "", "startup":
+		if err := db.Migrate(ctx, pool, "migrations", a.logger); err != nil {
+			return err
+		}
+		if err := db.CheckHeldDispatchRuntimeIsolation(ctx, pool); err != nil {
+			return err
+		}
+	case "external":
+		if err := db.CheckExternalMigrationRuntime(ctx, pool, "migrations"); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("invalid RouteGate database migration mode")
 	}
 	a.backfillClientSettings(ctx, pool)
 	if err := updates.RecoverInterruptedJobs(ctx, a.logger, pool); err != nil {

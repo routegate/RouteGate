@@ -1,0 +1,515 @@
+package db
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ikaevus/routegate/backend/internal/agents"
+	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestCredentialRemovalManagerAgentReality(t *testing.T) {
+	for _, fault := range []string{"none", "before_result_commit", "after_result_commit", "restart_failure"} {
+		t.Run(fault, func(t *testing.T) {
+			runCredentialRemovalManagerAgentReality(t, fault)
+		})
+	}
+}
+
+func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
+	agentBinary, singBox := os.Getenv("ROUTEGATE_TEST_REMOVAL_AGENT_BINARY"), os.Getenv("ROUTEGATE_TEST_SING_BOX")
+	if os.Getenv("ROUTEGATE_TEST_HELD_ROLE_REHEARSAL") != "1" || agentBinary == "" || singBox == "" || os.Getenv("ROUTEGATE_TEST_REMOVAL_SYSTEMD") != "1" {
+		t.Skip("requires the disposable Manager/Agent systemd runner")
+	}
+	if os.Geteuid() != 0 {
+		t.Fatal("isolated systemd test requires root")
+	}
+	reserved, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := reserved.Addr().(*net.TCPAddr).Port
+	_ = reserved.Close()
+	token, err := agents.GenerateAgentToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, pool, in, done := preparedRemovalRealityFixture(t, strconv.Itoa(port))
+	f := dispatchGateFromPreparation(t, ctx, pool, in, "", done, agents.HashToken(token))
+	if _, err := pool.Exec(ctx, `UPDATE agents SET capabilities=capabilities || '{"credentialRemovalV1":true,"runtimeMutationFencingV1":true}'::jsonb WHERE id=$1::uuid`, f.agent); err != nil {
+		t.Fatal(err)
+	}
+	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
+	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
+	decision.TrafficVerifierKeyHash = verifier.KeyHash()
+	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
+	var database string
+	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
+		t.Fatal("requires disposable routegate_ci", err)
+	}
+	runtime, runtimeUser := heldIssuanceRuntime(t, f)
+	// An incomplete catalog must fail before installing any protected objects.
+	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, t.TempDir()); !errors.Is(err, ErrExternalMigrationIncomplete) {
+		t.Fatalf("expected protected schema install to reject an incomplete catalog, got %v", err)
+	}
+	var schemaExists bool
+	if err := f.pool.QueryRow(f.ctx, "SELECT to_regnamespace('routegate_dispatch') IS NOT NULL").Scan(&schemaExists); err != nil || schemaExists {
+		t.Fatal("refused install left a protected schema or could not verify its absence", err)
+	}
+	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
+	if migrator == "" {
+		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")
+	}
+	ownerDSN := os.Getenv("ROUTEGATE_TEST_DATABASE_URL")
+	runtimeDSN, err := url.Parse(ownerDSN)
+	if err != nil {
+		t.Fatal("cannot parse disposable PostgreSQL URL")
+	}
+	runtimeDSN.User = url.UserPassword(runtimeUser, runtime.Config().ConnConfig.Password)
+	install := exec.CommandContext(f.ctx, migrator, "--install-held-dispatch-schema")
+	install.Dir = "../.."
+	install.Env = append(os.Environ(),
+		"ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN,
+		"ROUTEGATE_DATABASE_URL="+runtimeDSN.String(),
+	)
+	if err := install.Run(); err != nil {
+		t.Fatal("dedicated migrator failed to install protected terminal schema", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := f.pool.Exec(ctx, "DROP SCHEMA routegate_dispatch CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := CheckHeldDispatchRuntimeIsolation(f.ctx, runtime); err != nil {
+		t.Fatal(err)
+	}
+	var baseline json.RawMessage
+	var publicKey string
+	if err := f.pool.QueryRow(f.ctx, `SELECT v.rendered_config,s.reality_public_key FROM servers s
+ JOIN config_versions v ON v.id=s.active_config_version_id WHERE s.id=$1::uuid`,
+		decision.ServerID).Scan(&baseline, &publicKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.StagePreparedCredentialRemoval(f.ctx, f.operation, f.nonce, true); err != nil {
+		t.Fatal(err)
+	}
+	message, err := decision.SigningBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, message)); err != nil {
+		t.Fatal(err)
+	}
+	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
+	mux := http.NewServeMux()
+	manager.MountHeldRemoval(mux, f.svc)
+	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
+	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
+	expectRecovery := fault == "restart_failure"
+	var heartbeats, polls, claims, results, approvals, observations atomic.Int32
+	var faultInjected atomic.Bool
+	httpManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			heartbeats.Add(1)
+		case "/api/v1/agent/tasks/next":
+			polls.Add(1)
+		case "/api/v1/agent/credential-removals/claim":
+			claims.Add(1)
+		default:
+			if expectRecovery {
+				switch r.URL.Path {
+				case "/api/v1/agent/credential-removals/" + decision.ApplyJobID + "/recovery-approval":
+					if approvals.Add(1) == 1 {
+						// Model the Manager before the observation route was introduced.
+						http.NotFound(w, r)
+						return
+					}
+					if err := approveRealityRecovery(f, coordinator, decision, private); err != nil {
+						t.Errorf("failed to issue isolated recovery approval: %v", err)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+				case "/api/v1/agent/credential-removals/" + decision.ApplyJobID + "/recovery-observation":
+					observations.Add(1)
+				}
+			}
+			if strings.HasSuffix(r.URL.Path, "/result") {
+				if results.Add(1) == 1 && fault != "none" && !expectRecovery {
+					if fault == "after_result_commit" {
+						// Commit through the real handler, then hide its acknowledgement.
+						committed := httptest.NewRecorder()
+						mux.ServeHTTP(committed, r)
+						if committed.Code != http.StatusNoContent {
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+					}
+					faultInjected.Store(true)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer httpManager.Close()
+	// Pin expected data from the real claim; the child claims again over HTTP.
+	task, err := f.svc.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
+	if err != nil || task == nil {
+		t.Fatal("initial held claim", err)
+	}
+	var envelope struct {
+		SingBox json.RawMessage `json:"singBox"`
+	}
+	if err = json.Unmarshal(baseline, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	input := struct {
+		ManagerURL, Token  string
+		ResultAckFault     string
+		RecoveryAudience   string
+		RecoveryPublicKey  string
+		RecoveryGeneration int64
+		Fixture            any
+	}{
+		ManagerURL: httpManager.URL, Token: token, ResultAckFault: fault,
+		Fixture: struct {
+			BaselineRuntime json.RawMessage           `json:"baselineRuntime"`
+			PublicKey       string                    `json:"publicKey"`
+			Task            *agents.AgentDeliveryTask `json:"task"`
+		}{envelope.SingBox, publicKey, task},
+	}
+	if expectRecovery {
+		input.RecoveryAudience = decision.Audience
+		input.RecoveryPublicKey = hex.EncodeToString(private.Public().(ed25519.PublicKey))
+		input.RecoveryGeneration = decision.AgentGeneration
+	}
+	wire, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(f.ctx, agentBinary, "-test.run=^TestCredentialRemovalRealManagerChild$", "-test.v", "-test.timeout=75s")
+	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1")
+	child.Stdin = bytes.NewReader(wire)
+	out, err := child.CombinedOutput()
+	t.Logf("Runner requests: heartbeat=%d generic=%d claim=%d result=%d", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
+	if err != nil {
+		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
+	}
+	t.Logf("%s", out)
+	if expectRecovery {
+		if heartbeats.Load() != 4 || polls.Load() != 4 || claims.Load() != 2 || results.Load() != 1 ||
+			approvals.Load() != 2 || observations.Load() != 1 || faultInjected.Load() {
+			t.Fatal("unexpected requests during recovery observation", heartbeats.Load(), polls.Load(),
+				claims.Load(), results.Load(), approvals.Load(), observations.Load())
+		}
+		assertRealityRecoveryRetained(t, f)
+		return
+	}
+	cycles, deliveries := int32(2), int32(1)
+	if fault == "before_result_commit" {
+		cycles, deliveries = 3, 2
+	}
+	if heartbeats.Load() != cycles || polls.Load() != cycles || claims.Load() != cycles || results.Load() != deliveries ||
+		faultInjected.Load() != (fault != "none") {
+		t.Fatal("Runner replay or result acknowledgement fault counts differ", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
+	}
+	// Sign only after the child verified real session termination, cached UUID
+	// refusal and survivor traffic. This remains an isolated verifier fixture.
+	proof, signature := checkRemovalTerminalEvidence(t, f, decision.Audience, private, verifierPrivate, verifier)
+	var retained bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
+ AND s.active_config_version_id=r.baseline_version_id
+ AND e.evidence->>'jobId'=h.job_id::text
+ AND e.evidence->>'activeRuntimeHash'=r.candidate_runtime_hash
+ FROM routegate_dispatch.removal_results e JOIN routegate_dispatch.held_removals h USING(operation_id)
+ JOIN vpn_credential_revocations r ON r.id=h.operation_id JOIN config_apply_jobs j ON j.id=h.job_id
+ JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
+		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
+	}
+	testRemovalTerminalCommit(t, f, runtime, coordinator, decision, proof, signature, token)
+}
+
+func approveRealityRecovery(f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
+	var evidence []byte
+	var now time.Time
+	if err := f.pool.QueryRow(f.ctx, `SELECT evidence,clock_timestamp()
+FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operation).Scan(&evidence, &now); err != nil {
+		return err
+	}
+	digest, err := revocations.RuntimeDigest(evidence)
+	if err != nil {
+		return err
+	}
+	decision := revocations.RemovalRecoveryDecision{
+		Audience: dispatch.Audience, AttemptID: "ddeeff00-1122-4334-8556-778899aabbcc",
+		OperationID: f.operation, JobID: dispatch.ApplyJobID, AccountID: dispatch.AccountID,
+		ServerID: dispatch.ServerID, AgentID: dispatch.AgentID, AgentGeneration: dispatch.AgentGeneration,
+		CandidateVersionID: dispatch.CandidateVersionID, CandidateRuntimeHash: dispatch.CandidateRuntimeHash,
+		FailureReportDigest: digest, ActorID: dispatch.ActorID, SessionID: dispatch.SessionID,
+		Nonce: strings.Repeat("c", 64), SharedRestartConsent: true,
+		IssuedAtUnixMicros: now.UnixMicro(), ExpiresAtUnixMicros: now.Add(45 * time.Second).UnixMicro(),
+	}
+	message, err := decision.SigningBytes()
+	if err != nil {
+		return err
+	}
+	_, err = coordinator.IssueRemovalRecoveryApproval(f.ctx, decision, ed25519.Sign(signer, message))
+	return err
+}
+
+func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
+	t.Helper()
+	var retained bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
+ AND s.active_config_version_id=r.baseline_version_id
+ AND e.evidence->>'state'='recovery_required' AND e.evidence->>'code'='restart_failed'
+ AND o.observation->>'operationId'=h.operation_id::text
+ AND o.observation->>'candidateRuntimeHash'=r.candidate_runtime_hash
+ AND o.observation->>'failureReportDigest'=a.decision->>'failureReportDigest'
+ AND o.observation->>'runtimeState' IN ('running','unverified')
+ AND NOT EXISTS (SELECT 1 FROM routegate_dispatch.confirmed_removals c WHERE c.operation_id=h.operation_id)
+ FROM routegate_dispatch.removal_recovery_observations o
+ JOIN routegate_dispatch.removal_recovery_approvals a USING(attempt_id)
+ JOIN routegate_dispatch.removal_results e USING(operation_id)
+ JOIN routegate_dispatch.held_removals h USING(operation_id)
+ JOIN vpn_credential_revocations r ON r.id=h.operation_id JOIN config_apply_jobs j ON j.id=h.job_id
+ JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
+		t.Fatal("Manager did not retain the exact diagnostic observation and held baseline", err)
+	}
+}
+
+func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
+	t.Helper()
+	var report []byte
+	var now time.Time
+	if err := f.pool.QueryRow(f.ctx, `SELECT evidence,clock_timestamp()
+FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operation).Scan(&report, &now); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := revocations.RuntimeDigest(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := revocations.RemovalVerificationProof{
+		Audience: audience, OperationID: f.operation, AgentReportDigest: digest, ObservedAtUnixMicros: now.UnixMicro(),
+		OldSessionTerminated: true, CachedCredentialRejected: true, Continuity: revocations.RemovalRemainingAccountReconnected,
+	}
+	sign := func(p revocations.RemovalVerificationProof, key ed25519.PrivateKey) []byte {
+		t.Helper()
+		message, err := p.SigningBytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ed25519.Sign(key, message)
+	}
+	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, sign(proof, private)); err != nil {
+		t.Fatal("valid independently signed traffic evidence refused", err)
+	}
+	dispatchAuthority, err := revocations.NewRemovalVerificationAuthority(audience, dispatchKey.Public().(ed25519.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, dispatchAuthority, sign(proof, dispatchKey)); !errors.Is(err, revocations.ErrPreflight) {
+		t.Fatal("dispatch signer was allowed to verify its own operation", err)
+	}
+	otherAuthority, otherKey := newHeldRemovalTrafficVerifier(t, audience)
+	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, otherAuthority, sign(proof, otherKey)); !errors.Is(err, revocations.ErrPreflight) {
+		t.Fatal("a verifier not pinned at issuance was allowed to confirm removal", err)
+	}
+	badSignature := bytes.Clone(sign(proof, private))
+	badSignature[0] ^= 1
+	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, badSignature); !errors.Is(err, revocations.ErrPreflight) {
+		t.Fatal("tampered traffic signature accepted", err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*revocations.RemovalVerificationProof)
+	}{
+		{"wrong audience", func(p *revocations.RemovalVerificationProof) { p.Audience = f.operation }},
+		{"wrong operation", func(p *revocations.RemovalVerificationProof) { p.OperationID = f.agent }},
+		{"wrong report", func(p *revocations.RemovalVerificationProof) {
+			p.AgentReportDigest = strings.Repeat("0", 64)
+			if p.AgentReportDigest == digest {
+				p.AgentReportDigest = strings.Repeat("1", 64)
+			}
+		}},
+		{"old session unverified", func(p *revocations.RemovalVerificationProof) { p.OldSessionTerminated = false }},
+		{"cached credential unverified", func(p *revocations.RemovalVerificationProof) { p.CachedCredentialRejected = false }},
+		{"wrong continuity", func(p *revocations.RemovalVerificationProof) { p.Continuity = revocations.RemovalEmptyListenerVerified }},
+		{"future observation", func(p *revocations.RemovalVerificationProof) {
+			p.ObservedAtUnixMicros = now.Add(time.Minute).UnixMicro()
+		}},
+		{"pre-result observation", func(p *revocations.RemovalVerificationProof) {
+			p.ObservedAtUnixMicros = now.Add(-time.Minute).UnixMicro()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := proof
+			tc.edit(&changed)
+			if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, changed, authority, sign(changed, private)); !errors.Is(err, revocations.ErrPreflight) {
+				t.Fatal("invalid traffic observation accepted", err)
+			}
+		})
+	}
+	return proof, sign(proof, private)
+}
+
+func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string) {
+	t.Helper()
+	var originalUUID, remainingID, stale, conflictNode string
+	var targetTokens int
+	if err := f.pool.QueryRow(f.ctx, `SELECT vless_uuid::text FROM vpn_accounts WHERE id=$1::uuid`, decision.AccountID).Scan(&originalUUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(f.ctx, `SELECT id::text FROM vpn_accounts WHERE server_id=$1::uuid AND id<>$2::uuid`,
+		decision.ServerID, decision.AccountID).Scan(&remainingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `WITH device AS (
+ INSERT INTO vpn_account_devices(vpn_account_id) VALUES($1::uuid) RETURNING id
+)
+INSERT INTO vpn_subscription_tokens(vpn_account_id,token_hash,device_id)
+VALUES ($1::uuid,'terminal-target-legacy',NULL),
+       ($1::uuid,'terminal-target-device',(SELECT id FROM device)),
+       ($2::uuid,'terminal-survivor',NULL)`, decision.AccountID, remainingID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The shared Reality fixture already owns a device subscription. Include
+	// every active token, not just the two additional tokens above.
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM vpn_subscription_tokens
+WHERE vpn_account_id=$1::uuid AND status='active'`, decision.AccountID).Scan(&targetTokens); err != nil || targetTokens < 2 {
+		t.Fatal("target subscriptions not prepared", err)
+	}
+
+	var denied *pgconn.PgError
+	_, err := runtime.Exec(f.ctx, `SELECT routegate_dispatch.confirm_held_removal($1::uuid,'{}'::jsonb,NULL,NULL)`, f.operation)
+	if !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatal("ordinary runtime could invoke terminal writer", err)
+	}
+
+	// This Reality fixture has only the source node. Create the independent
+	// conflict node here instead of relying on the transfer fixture's target.
+	if err := f.pool.QueryRow(f.ctx, `INSERT INTO servers(name,status)
+VALUES ('terminal-conflict-node','active') RETURNING id::text`).Scan(&conflictNode); err != nil {
+		t.Fatal("create terminal conflict node", err)
+	}
+	// A stale active version on another node prevents retirement at commit,
+	// after the coordinator has attempted all the terminal writes.
+	if err := f.pool.QueryRow(f.ctx, `INSERT INTO config_versions(server_id,version,config_hash,status,rendered_config)
+VALUES($1::uuid,1,'stale-terminal-test','applied',jsonb_build_object('vpnAccounts',
+  jsonb_build_array(jsonb_build_object('vlessUuid',$2::text)))) RETURNING id::text`, conflictNode, originalUUID).Scan(&stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`, conflictNode, stale); err != nil {
+		t.Fatal(err)
+	}
+	_, err = coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+	if !errors.As(err, &denied) || denied.Code != "P0141" || denied.Message != "VLESS credential remains in an account, active config, or open job" {
+		t.Fatal("expected terminal commit to fail at the retirement fence", err)
+	}
+	var rolledBack bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
+AND s.active_config_version_id=r.baseline_version_id AND a.vless_uuid=$2::uuid AND a.status=r.account_status
+AND (SELECT count(*) FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='active')=$3
+AND NOT EXISTS (SELECT 1 FROM routegate_dispatch.confirmed_removals c WHERE c.operation_id=r.id)
+AND NOT EXISTS (SELECT 1 FROM routegate_dispatch.retired_vless_credentials x WHERE x.operation_id=r.id)
+FROM vpn_credential_revocations r JOIN servers s ON s.id=r.server_id JOIN vpn_accounts a ON a.id=r.vpn_account_id
+JOIN routegate_dispatch.held_removals h ON h.operation_id=r.id JOIN config_apply_jobs j ON j.id=h.job_id
+WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack); err != nil || !rolledBack {
+		t.Fatal("failed confirmation left a partial terminal state", err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE servers SET active_config_version_id=NULL WHERE id=$1::uuid`, conflictNode); err != nil {
+		t.Fatal(err)
+	}
+	// Two callers can race after a coordinator loses its response. Both must
+	// read one committed confirmation time and produce one audit transition.
+	type confirmation struct {
+		at  time.Time
+		err error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan confirmation, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			at, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+			outcomes <- confirmation{at, err}
+		}()
+	}
+	close(start)
+	first, second := <-outcomes, <-outcomes
+	if first.err != nil || second.err != nil || first.at.IsZero() || !first.at.Equal(second.at) {
+		t.Fatal("concurrent terminal confirmation differs", first.err, second.err)
+	}
+	confirmed := first.at
+	again, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+	if err != nil || confirmed.IsZero() || !again.Equal(confirmed) {
+		t.Fatal("confirmation replay rewrote its timestamp", err)
+	}
+
+	var exact bool
+	var report []byte
+	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='confirmed' AND j.status='revocation_confirmed'
+AND s.active_config_version_id=v.id AND v.status='applied' AND v.pinned AND v.applied_at=c.confirmed_at
+AND a.status='revoked' AND a.vless_uuid<>$2::uuid AND x.digest=sha256(uuid_send($2::uuid))
+AND (v.client_settings->'accounts' ? ($3::uuid)::text) AND NOT (v.client_settings->'accounts' ? a.id::text)
+AND (SELECT count(*) FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='revoked')=$4
+AND NOT EXISTS(SELECT 1 FROM vpn_subscription_tokens WHERE vpn_account_id=a.id AND status='active')
+AND EXISTS(SELECT 1 FROM vpn_subscription_tokens WHERE vpn_account_id=$3::uuid AND status='active')
+AND (SELECT count(*) FROM vpn_credential_revocation_events WHERE operation_id=r.id AND action='confirmed')=1,
+e.evidence
+FROM vpn_credential_revocations r JOIN servers s ON s.id=r.server_id JOIN vpn_accounts a ON a.id=r.vpn_account_id
+JOIN routegate_dispatch.held_removals h ON h.operation_id=r.id JOIN config_apply_jobs j ON j.id=h.job_id
+JOIN config_versions v ON v.id=h.version_id JOIN routegate_dispatch.confirmed_removals c ON c.operation_id=r.id
+JOIN routegate_dispatch.removal_results e ON e.operation_id=r.id
+JOIN routegate_dispatch.retired_vless_credentials x ON x.operation_id=r.id
+WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID, targetTokens).Scan(&exact, &report); err != nil || !exact {
+		t.Fatal("terminal state did not agree with evidence, applied membership or subscriptions", err)
+	}
+	if err := f.svc.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
+		t.Fatal("exact Agent result replay failed after confirmation", err)
+	}
+	// Trigger lookups must be independent of the runtime session's search_path.
+	conn, err := runtime.Acquire(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(f.ctx, "SET search_path = pg_catalog"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(f.ctx, `UPDATE public.vpn_subscription_tokens SET status='active' WHERE token_hash='terminal-target-legacy'`)
+	if !errors.As(err, &denied) || denied.Code != "P0141" {
+		t.Fatal("terminal subscription was reactivated while account remained revoked", err)
+	}
+	_, err = conn.Exec(f.ctx, `UPDATE public.servers SET active_config_version_id=$2::uuid WHERE id=$1::uuid`,
+		decision.ServerID, decision.BaselineVersionID)
+	if !errors.As(err, &denied) || denied.Code != "P0141" || denied.Message != "retired VLESS credential cannot be used" {
+		t.Fatal("old UUID passed the retirement fence after reservation release", err)
+	}
+	t.Log("terminal rollback, concurrent confirmation, exact replay and retired UUID fence verified")
+}

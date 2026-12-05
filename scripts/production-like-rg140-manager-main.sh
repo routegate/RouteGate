@@ -29,6 +29,9 @@ source "$CORE"
 source "$ROLE_LIB"
 
 PUBLIC_URL=${ROUTEGATE_PUBLIC_URL_OVERRIDE:-https://us.routegate.org}
+rg_update_require_root
+rg_update_acquire_production_like_lock direct
+rg_update_require_no_credential_conversion
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/routegate-manager-update.XXXXXX")
 STAGE=initializing
 DB_URL=""
@@ -145,26 +148,12 @@ wait_for_active_agent_jobs() { # same drain as deploy-production-like-bundle.sh
   done
 }
 
-# Restore order of deploy-production-like-bundle.sh (rollback_database_to_backup):
-# undo newer migrations with their atomic down files, then pg_restore --clean.
 rollback_database() {
-  local migrations_dir version down_file current target_seen=0
+  local migrations_dir
   migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
-  current=$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || return 1
-  if [[ "$current" != "$CURRENT_SCHEMA" ]]; then
-    while IFS= read -r version; do
-      [[ -n "$version" ]] || continue
-      if [[ "$version" == "$CURRENT_SCHEMA" ]]; then target_seen=1; break; fi
-      [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { rg_update_die "unsafe migration identifier during rollback"; return 1; }
-      down_file="$migrations_dir/${version}.down.sql"
-      [[ -f "$down_file" && ! -L "$down_file" ]] || { rg_update_die "missing down migration for $version"; return 1; }
-      log "database rollback migration=${version}"
-      bash "$DOWN_RUNNER" --run-down-migration "$DB_URL" "$down_file" "$version" || { rg_update_die "down migration failed for $version"; return 1; }
-    done < <(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC")
-    ((target_seen == 1)) || { rg_update_die "backup schema is not in the migration history"; return 1; }
-  fi
-  pg_restore --clean --if-exists --no-owner --no-privileges --exit-on-error \
-    --dbname="$DB_URL" "$BACKUP_DIR/routegate.pgdump" >/dev/null || { rg_update_die "pg_restore of the backup failed"; return 1; }
+  ROUTEGATE_DOWN_MIGRATION_CORE="$CORE" rg_update_downgrade_schema "$DB_URL" "$CURRENT_SCHEMA" "$migrations_dir" \
+    bash "$DOWN_RUNNER" --run-down-migration-inherited || return 1
+  rg_update_restore_database "$BACKUP_DIR" "$DB_URL" >/dev/null || return 1
   log "database rollback restored backup schema=${CURRENT_SCHEMA}"
 }
 
@@ -178,20 +167,27 @@ manager_healthy() { # attempts
 }
 
 on_error() {
-  local rc=$? restore_rc=0 schema newer migrations_dir
+  local rc=$? restore_rc=0 db_restore_rc=0 schema newer migrations_dir
   trap - ERR
   set +e
   log "FAILED at stage=${STAGE} status=${rc}"
   if ((MUTATED == 1)); then
     log "restoring the previous Manager from ${BACKUP_DIR}"
-    systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1
-    if ((DB_MAY_BE_MUTATED == 1)); then
-      rollback_database || restore_rc=1
+    if ! systemctl stop "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1; then
+      db_restore_rc=1
+    elif ! rg_update_require_no_credential_conversion; then
+      log "ROLLBACK INCOMPLETE: restore withheld; backup retained at ${BACKUP_DIR}"
+      log "RESULT=failed stage=${STAGE}"
+      exit 1
+    elif ! rg_update_check_manager_restore_mode "$BACKUP_DIR"; then
+      db_restore_rc=1
+    elif ((DB_MAY_BE_MUTATED == 1)); then
+      rollback_database || db_restore_rc=$?
     fi
     # Restores binary, the previous migrations directory (so the old build can
     # reapply newer migrations), frontend, unit and env, then starts Manager.
-    rg_update_restore_management_backup "$BACKUP_DIR" "$DB_URL" 0 || restore_rc=1
-    if manager_healthy 45; then log "rollback manager health=ok"; else log "rollback manager health=FAILED"; restore_rc=1; fi
+    rg_update_restore_management_backup "$BACKUP_DIR" "$DB_URL" 0 "$db_restore_rc" || restore_rc=1
+    if ((restore_rc == 0)) && manager_healthy 45; then log "rollback manager health=ok"; else log "rollback manager health=FAILED"; restore_rc=1; fi
     schema=$(psql "$DB_URL" -X -qAtc "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1" 2>/dev/null)
     newer=$(psql "$DB_URL" -X -qAtc "SELECT count(*) FROM schema_migrations WHERE version > '${CURRENT_SCHEMA}'" 2>/dev/null)
     migrations_dir=$(rg_update_path /opt/routegate-manager/migrations)
@@ -208,6 +204,10 @@ on_error() {
       log "ROLLBACK INCOMPLETE: manual recovery needed; backup retained at ${BACKUP_DIR}"
     fi
   elif ((MANAGER_STOPPED == 1)); then
+    if ! rg_update_require_no_credential_conversion; then
+      log "RESULT=failed stage=${STAGE}"
+      exit 1
+    fi
     systemctl start "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1
     if manager_healthy 45; then log "Manager restarted unchanged; nothing was modified"; else log "Manager did not come back after the aborted update"; fi
   fi
@@ -221,7 +221,6 @@ trap on_error ERR
 trap cleanup EXIT
 
 STAGE=preconditions
-rg_update_require_root
 rg_update_require_commands awk curl find pg_dump pg_restore psql python3 sha256sum systemctl tar
 [[ "$(sha256sum "$PREFLIGHT_SQL" | awk '{print $1}')" == "$PREFLIGHT_SQL_SHA256" ]] || { printf 'preflight SQL does not match the pinned file\n' >&2; exit 2; }
 [[ "$(sha256sum "$POSTFLIGHT_SQL" | awk '{print $1}')" == "$POSTFLIGHT_SQL_SHA256" ]] || { printf 'postflight SQL does not match the pinned file\n' >&2; exit 2; }

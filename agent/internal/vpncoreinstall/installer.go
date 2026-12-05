@@ -36,6 +36,10 @@ const (
 	verificationTimeout = 15 * time.Second
 )
 
+// Fresh installs use the Reality-compatible release validated by bootstrap E2E.
+// Do not apply this policy to an existing installation or silently select latest.
+const freshInstallVersion = "1.14.4"
+
 const repositorySource = `Types: deb
 URIs: https://deb.sagernet.org/
 Suites: *
@@ -185,7 +189,7 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 			"--yes",
 			"--no-install-recommends",
 			"-o", "Dpkg::Options::=--force-confold",
-			"sing-box",
+			"sing-box=" + freshInstallVersion,
 		}
 		_, installErr := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, installArgs...)
 		_, unmaskErr := i.runWithTimeout(ctx, verificationTimeout, i.systemctlPath,
@@ -221,6 +225,9 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 	report.SingBoxVersion = truncateString(firstNonEmptyLine(string(versionOutput)), 256)
 	if report.SingBoxVersion == "" {
 		return i.fail(report, "verify_binary", "binary_version_unavailable")
+	}
+	if !alreadyInstalled && report.SingBoxVersion != "sing-box version "+freshInstallVersion {
+		return i.fail(report, "verify_binary", "installed_binary_version_mismatch")
 	}
 	report.Stages = append(report.Stages, StageResult{Stage: "verify_binary", Status: "succeeded"})
 

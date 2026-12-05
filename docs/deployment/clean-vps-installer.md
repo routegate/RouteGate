@@ -269,6 +269,11 @@ Installer log:
 /var/log/routegate-installer.log
 ```
 
+Long operations show their name, the path to the detailed log and a waiting
+message every 15 seconds. The elapsed time indicates how long the installer has
+been waiting for that operation. The terminal reports completion when the
+operation succeeds.
+
 Installation ownership/state:
 
 ```text
@@ -281,7 +286,7 @@ Interrupted-install secrets are temporarily stored under:
 /var/lib/routegate-installer/
 ```
 
-These files are root-only. If a RouteGate-owned installation is marked `installing`, re-running the same command for the same domain resumes with preserved installer secrets. After successful verification, transient secrets are deleted and state becomes `complete`.
+These files are root-only. An installation marked `installing` records the resolved release version and the verified archive SHA-256. To resume, rerun the installer for the same domain and exact release archive. If `latest` has advanced, pass the recorded version explicitly. Older interrupted installs without a recorded checksum require recovery review before retrying. After successful verification, transient secrets are deleted and state becomes `complete`.
 
 When state is `complete`, running the installer again performs health/idempotency checks and exits without reinstalling the platform or rotating credentials.
 
@@ -321,6 +326,19 @@ metadata/manifest.env
 The release workflow verifies SHA-256 checksums and required bundle structure before publication.
 
 Both amd64 and arm64 bundles are published to keep the native packaging contract multi-architecture. **The v0.1.0 Clean VPS installation support boundary is Ubuntu 24.04 LTS amd64**, because that is the architecture that completed the production-like clean-host E2E acceptance.
+
+The **Clean Hybrid install and resume** CI job takes the verified amd64 bundle and
+packaged installer from the same workflow run. It runs them on a fresh Ubuntu
+24.04 runner and checks checksum rejection before APT changes, recovery after a
+simulated certificate issuance failure, administrator activation over HTTPS,
+idempotent re-run, and an authenticated Agent heartbeat after restarting
+PostgreSQL, nginx, Manager and Agent. The same installed Hybrid then runs the
+shared Reality traffic test through the real Agent and sing-box. It verifies
+that two separate device subscription URLs serve the last applied VLESS profile
+over nginx and that a rejected config and sing-box restart preserve both
+subscriptions and actual VPN traffic. HTTPS uses a local certificate authority.
+Public DNS, Let's Encrypt, an external VPN client and a full host reboot are
+tracked in [#715](https://github.com/routegate/RouteGate/issues/715).
 
 ## Security boundaries
 
