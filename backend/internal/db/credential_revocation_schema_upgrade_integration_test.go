@@ -72,8 +72,8 @@ func TestCredentialRevocationPreparationUpgradesCurrent160WithoutDataLoss(t *tes
 		t.Fatalf("re-run upgraded migration idempotently: %v", err)
 	}
 	version, err = NewSchemaVersionRepository(pool).AppliedSchemaVersion(ctx)
-	if err != nil || version != "000170_credential_removal_dispatch_stages" {
-		t.Fatalf("latest version = %q (%v), expected 170 dormant dispatch intent ledger", version, err)
+	if err != nil || version != "000171_server_client_hostname" {
+		t.Fatalf("latest version = %q (%v), expected the client hostname migration", version, err)
 	}
 
 	var previousCount, newCount, legacyCollision int

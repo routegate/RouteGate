@@ -392,10 +392,10 @@ func (h *Handler) UpdateClientProfile(w http.ResponseWriter, r *http.Request) {
 			Metadata: map[string]any{
 				"client_type":          response.Profile.ClientType,
 				"device_type":          response.Profile.DeviceType,
-				"protocol_preference":   response.Profile.Protocol,
-				"enabled_protocols":     response.Profile.EnabledProtocols,
-				"active_protocol":       response.Protocol,
-				"active_protocols":      response.Profile.ActiveProtocols,
+				"protocol_preference":  response.Profile.Protocol,
+				"enabled_protocols":    response.Profile.EnabledProtocols,
+				"active_protocol":      response.Protocol,
+				"active_protocols":     response.Profile.ActiveProtocols,
 				"fingerprint_mode":     response.Profile.FingerprintMode,
 				"resolved_fingerprint": response.Profile.ResolvedFingerprint,
 			},
@@ -444,10 +444,7 @@ func buildClientVLESSLink(subscription SubscriptionProfile, profile ClientProfil
 		return "", "", "", "", "", errors.New("server is required")
 	}
 	server := subscription.Server
-	host := normalizeServerEndpoint(server.PublicIP)
-	if host == "" {
-		host = normalizeServerEndpoint(server.Hostname)
-	}
+	host := subscriptionServerEndpoint(server)
 	if host == "" {
 		return "", "", "", "", "", errors.New("server endpoint is required")
 	}

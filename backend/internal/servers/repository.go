@@ -127,6 +127,7 @@ func (r *Repository) UpdateServer(ctx context.Context, id string, input UpdateSe
 			public_ip = CASE WHEN $10 THEN NULLIF($11, '')::inet ELSE public_ip END,
 			private_ip = CASE WHEN $12 THEN NULLIF($13, '')::inet ELSE private_ip END,
 			status = CASE WHEN $14 THEN $15 ELSE status END,
+			client_hostname = CASE WHEN $16 THEN NULLIF($17, '') ELSE client_hostname END,
 			updated_at = now()
 		WHERE id = $1::uuid
 		RETURNING `+serverColumns+`
@@ -139,6 +140,7 @@ func (r *Repository) UpdateServer(ctx context.Context, id string, input UpdateSe
 		input.PublicIP != nil, stringValue(input.PublicIP),
 		input.PrivateIP != nil, stringValue(input.PrivateIP),
 		input.Status != nil, stringValue(input.Status),
+		input.ClientHostname != nil, stringValue(input.ClientHostname),
 	))
 }
 
@@ -275,6 +277,7 @@ const serverColumns = `
 	created_at,
 	updated_at,
 	COALESCE(hostname, ''),
+	COALESCE(client_hostname, ''),
 	COALESCE(location_country, ''),
 	COALESCE(location_region, ''),
 	COALESCE(location_city, ''),
@@ -298,6 +301,7 @@ const serverWithAgentSelect = `
 		s.created_at,
 		s.updated_at,
 		COALESCE(s.hostname, ''),
+		COALESCE(s.client_hostname, ''),
 		COALESCE(s.location_country, ''),
 		COALESCE(s.location_region, ''),
 		COALESCE(s.location_city, ''),
@@ -342,6 +346,7 @@ func scanServer(row scanner) (Server, error) {
 		&server.CreatedAt,
 		&server.UpdatedAt,
 		&server.Hostname,
+		&server.ClientHostname,
 		&server.LocationCountry,
 		&server.LocationRegion,
 		&server.LocationCity,
@@ -382,6 +387,7 @@ func scanServerWithAgent(row scanner) (ServerWithAgent, error) {
 		&result.Server.CreatedAt,
 		&result.Server.UpdatedAt,
 		&result.Server.Hostname,
+		&result.Server.ClientHostname,
 		&result.Server.LocationCountry,
 		&result.Server.LocationRegion,
 		&result.Server.LocationCity,

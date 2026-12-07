@@ -100,6 +100,9 @@ function getUpdateErrorMessage(error: unknown): string {
     if (error.code === 'name_required') {
       return t('serverDetails.editValidationNameRequired');
     }
+    if (error.code === 'invalid_client_hostname') {
+      return t('serverDetails.invalidClientHostname');
+    }
     if (error.status === 400) {
       return t('serverDetails.editValidationPublicIpInvalid');
     }
@@ -276,6 +279,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
   const [editProvider, setEditProvider] = useState('');
   const [editLocation, setEditLocation] = useState('');
   const [editPublicIp, setEditPublicIp] = useState('');
+  const [editClientHostname, setEditClientHostname] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [applyHistoryPage, setApplyHistoryPage] = useState(0);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
@@ -579,6 +583,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
       const nextProvider = editProvider.trim();
       const nextLocation = editLocation.trim();
       const nextPublicIp = editPublicIp.trim();
+      const nextClientHostname = editClientHostname.trim();
       const nextDescription = editDescription.trim();
 
       return updateServer(serverId ?? '', {
@@ -586,6 +591,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
         ...(nextProvider !== (currentServer.provider ?? '') ? { provider: nextProvider } : {}),
         ...(nextLocation !== (currentServer.location ?? '') ? { location: nextLocation } : {}),
         ...(nextPublicIp !== (currentServer.publicIp ?? '') ? { publicIp: nextPublicIp } : {}),
+        ...(nextClientHostname !== (currentServer.clientHostname ?? '') ? { clientHostname: nextClientHostname } : {}),
         ...(nextDescription !== (currentServer.description ?? '')
           ? { description: nextDescription }
           : {}),
@@ -661,11 +667,15 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
   const editNameIsValid = editName.trim() !== '';
   const editPublicIpIsValid = isValidIpAddress(editPublicIp);
   const publicIpChanged = editPublicIp.trim() !== (server.publicIp ?? '');
+  const clientHostnameChanged = editClientHostname.trim() !== (server.clientHostname ?? '');
+  const currentClientEndpoint = server.clientHostname || server.publicIp || server.hostname || '—';
+  const nextClientEndpoint = editClientHostname.trim() || editPublicIp.trim() || server.hostname || '—';
   const hasServerChanges =
     editName.trim() !== server.name
     || editProvider.trim() !== (server.provider ?? '')
     || editLocation.trim() !== (server.location ?? '')
     || publicIpChanged
+    || clientHostnameChanged
     || editDescription.trim() !== (server.description ?? '');
   const canSaveServer =
     hasServerChanges
@@ -758,6 +768,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
                   setEditProvider(server.provider ?? '');
                   setEditLocation(server.location ?? '');
                   setEditPublicIp(server.publicIp ?? '');
+                  setEditClientHostname(server.clientHostname ?? '');
                   setEditDescription(server.description ?? '');
                   setHasSubmittedEdit(false);
                   setUpdateSucceeded(false);
@@ -814,6 +825,21 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
                   )}
                 </label>
 
+                {server.deploymentRole !== 'management' && (
+                  <label className="field">
+                    <span>{t('serverDetails.clientHostname')}</span>
+                    <input
+                      value={editClientHostname}
+                      onChange={(event) => setEditClientHostname(event.target.value)}
+                      placeholder="vpn.example.com"
+                      maxLength={254}
+                      autoCapitalize="none"
+                      spellCheck={false}
+                    />
+                    <small>{t('serverDetails.clientHostnameHint')}</small>
+                  </label>
+                )}
+
                 <label className="field">
                   <span>{t('servers.provider')}</span>
                   <input
@@ -839,9 +865,15 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
                 </label>
               </div>
 
-              {publicIpChanged && (
-                <div className="form-message form-message-warning" role="status">
-                  {t('serverDetails.editPublicIpWarning')}
+              {(publicIpChanged || clientHostnameChanged) && (
+                <div className="form-message form-message-warning form-content-flow" role="status">
+                  {server.deploymentRole !== 'management' && (
+                    <>
+                      <p>{t('serverDetails.clientEndpointChange', { before: currentClientEndpoint, after: nextClientEndpoint })}</p>
+                      <p>{t(currentClientEndpoint === nextClientEndpoint ? 'serverDetails.clientEndpointDnsHint' : 'serverDetails.clientEndpointChangeHint')}</p>
+                    </>
+                  )}
+                  {publicIpChanged && <p>{t('serverDetails.editPublicIpWarning')}</p>}
                 </div>
               )}
 
@@ -883,6 +915,9 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
               <DetailRow label={t('serverDetails.labelProvider')}>{formatValue(server.provider)}</DetailRow>
               <DetailRow label={t('serverDetails.labelLocation')}>{formatValue(server.location)}</DetailRow>
               <DetailRow label={t('serverDetails.labelPublicIp')}>{formatValue(server.publicIp)}</DetailRow>
+              {server.deploymentRole !== 'management' && (
+                <DetailRow label={t('serverDetails.clientHostname')}>{formatValue(server.clientHostname)}</DetailRow>
+              )}
               <DetailRow label={t('serverDetails.labelPrivateIp')}>{formatValue(server.privateIp)}</DetailRow>
               <DetailRow label={t('serverDetails.labelServerStatus')}><StatusBadge status={server.status} /></DetailRow>
               <DetailRow label={t('serverDetails.labelCreatedAt')}>{formatDate(server.createdAt)}</DetailRow>

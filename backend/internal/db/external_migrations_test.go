@@ -61,10 +61,10 @@ func TestExternalMigrationReadOnlySchemaPreflight(t *testing.T) {
 		t.Fatal("fully migrated schema failed read-only inspection",err)
 	}
 	dir:=t.TempDir()
-	if err:=os.WriteFile(filepath.Join(dir,"000171_missing_held_dispatch.up.sql"),
+	if err:=os.WriteFile(filepath.Join(dir,"000172_missing_held_dispatch.up.sql"),
 		[]byte("SELECT 1;"),0600);err!=nil {t.Fatal(err)}
 	if err:=RequireAppliedMigrations(ctx,pool,dir);!errors.Is(err,ErrExternalMigrationIncomplete) ||
-		!strings.Contains(err.Error(),"unapplied 000171_missing_held_dispatch") {
+		!strings.Contains(err.Error(),"unapplied 000172_missing_held_dispatch") {
 		t.Fatal("pending migration did not block external-mode runtime",err)
 	}
 	if err:=RequireAppliedMigrations(ctx,pool,t.TempDir());!errors.Is(err,ErrExternalMigrationIncomplete){
@@ -187,7 +187,7 @@ RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err !
 		[]byte("ROUTEGATE_DATABASE_MIGRATION_MODE=startup\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	apply(migrations, "000170_credential_removal_dispatch_stages")
+	apply(migrations, "000171_server_client_hostname")
 
 	var actualEmail, actualName string
 	if err := pool.QueryRow(ctx, `SELECT email,display_name FROM public.users WHERE id=$1::uuid`, userID).
@@ -206,7 +206,7 @@ RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err !
 			databaseURL, releaseVersion, dir, deployScript).CombinedOutput()
 	}
 	incomplete := t.TempDir()
-	newest := "000170_credential_removal_dispatch_stages.down.sql"
+	newest := "000171_server_client_hostname.down.sql"
 	sql, err := os.ReadFile(filepath.Join(migrations, newest))
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ RETURNING id::text`, hex.EncodeToString(digest[:])).Scan(&releaseAgentID); err !
 			restore := exec.CommandContext(ctx, "sudo", "-n", "env", "GITHUB_ACTIONS=true", "bash",
 				"../../../scripts/test-management-rollback-systemd.sh", filepath.Dir(pgRestore),
 				filepath.Join(backupDir, "routegate.pgdump"), databaseURL, role, releaseBundle, agentConfig, candidate, proxy, releaseVersion,
-				"000170_credential_removal_dispatch_stages")
+				"000171_server_client_hostname")
 			if out, err := restore.CombinedOutput(); err != nil {
 				t.Fatalf("%s systemd rollback: %v\n%s", role, err, out)
 			}

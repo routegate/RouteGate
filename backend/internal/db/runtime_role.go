@@ -48,8 +48,8 @@ func provisionRuntimeRole(ctx context.Context, pool *pgxpool.Pool, name, passwor
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(version),'') FROM public.schema_migrations`).Scan(&latest); err != nil {
 		return err
 	}
-	if latest != "000170_credential_removal_dispatch_stages" {
-		return fmt.Errorf("runtime role policy requires canonical schema 170")
+	if latest != "000170_credential_removal_dispatch_stages" && latest != "000171_server_client_hostname" {
+		return fmt.Errorf("runtime role policy requires canonical schema 170 or 171")
 	}
 	expected := map[string]bool{"schema_migrations": true}
 	for _, table := range runtimePolicy170 {

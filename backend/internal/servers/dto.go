@@ -20,13 +20,14 @@ type CreateServerRequest struct {
 }
 
 type UpdateServerRequest struct {
-	Name        *string `json:"name"`
-	Description *string `json:"description"`
-	Location    *string `json:"location"`
-	Provider    *string `json:"provider"`
-	PublicIP    *string `json:"publicIp"`
-	PrivateIP   *string `json:"privateIp"`
-	Status      *string `json:"status"`
+	ClientHostname *string `json:"clientHostname"`
+	Name           *string `json:"name"`
+	Description    *string `json:"description"`
+	Location       *string `json:"location"`
+	Provider       *string `json:"provider"`
+	PublicIP       *string `json:"publicIp"`
+	PrivateIP      *string `json:"privateIp"`
+	Status         *string `json:"status"`
 }
 
 type UpdateServerGeographyRequest struct {
@@ -39,27 +40,27 @@ type UpdateServerGeographyRequest struct {
 }
 
 type UpdateProtocolSettingsRequest struct {
-	Protocol          *string `json:"protocol"`
-	VLESSPort         *int    `json:"vlessPort"`
-	VLESSFlow         *string `json:"vlessFlow"`
-	VLESSNetwork      *string `json:"vlessNetwork"`
-	RealityPublicKey  *string `json:"realityPublicKey"`
-	RealityShortID    *string `json:"realityShortId"`
-	RealityServerName *string `json:"realityServerName"`
-	WireGuardPort      *int    `json:"wireGuardPort"`
-	WireGuardAddress   *string `json:"wireGuardAddress"`
-	WireGuardDNS       *string `json:"wireGuardDns"`
-	Hysteria2Port       *int    `json:"hysteria2Port"`
-	Hysteria2Domain     *string `json:"hysteria2Domain"`
-	Hysteria2ACMEEmail  *string `json:"hysteria2AcmeEmail"`
+	Protocol               *string `json:"protocol"`
+	VLESSPort              *int    `json:"vlessPort"`
+	VLESSFlow              *string `json:"vlessFlow"`
+	VLESSNetwork           *string `json:"vlessNetwork"`
+	RealityPublicKey       *string `json:"realityPublicKey"`
+	RealityShortID         *string `json:"realityShortId"`
+	RealityServerName      *string `json:"realityServerName"`
+	WireGuardPort          *int    `json:"wireGuardPort"`
+	WireGuardAddress       *string `json:"wireGuardAddress"`
+	WireGuardDNS           *string `json:"wireGuardDns"`
+	Hysteria2Port          *int    `json:"hysteria2Port"`
+	Hysteria2Domain        *string `json:"hysteria2Domain"`
+	Hysteria2ACMEEmail     *string `json:"hysteria2AcmeEmail"`
 	Hysteria2MasqueradeURL *string `json:"hysteria2MasqueradeUrl"`
-	ShadowsocksPort         *int    `json:"shadowsocksPort"`
-	MTProtoPort              *int    `json:"mtprotoPort"`
+	ShadowsocksPort        *int    `json:"shadowsocksPort"`
+	MTProtoPort            *int    `json:"mtprotoPort"`
 }
 
 type ServerResponse struct {
 	Server
-	Agent     *agents.Agent         `json:"agent,omitempty"`
+	Agent     *agents.Agent        `json:"agent,omitempty"`
 	Inventory NodeInventorySummary `json:"inventory"`
 }
 
@@ -113,9 +114,9 @@ type ProtocolSettingsResponse struct {
 		Ready  bool   `json:"ready"`
 	} `json:"shadowsocks"`
 	MTProto struct {
-		Port            int    `json:"port"`
-		FrontingDomain  string `json:"frontingDomain"`
-		Ready           bool   `json:"ready"`
+		Port           int    `json:"port"`
+		FrontingDomain string `json:"frontingDomain"`
+		Ready          bool   `json:"ready"`
 	} `json:"mtproto"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

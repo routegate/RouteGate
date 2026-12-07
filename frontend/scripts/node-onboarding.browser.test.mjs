@@ -43,6 +43,7 @@ async function open(path, fixture = {}, locale = 'en') {
   const errors = [];
   const requests = [];
   let versions = fixture.versions ?? [];
+  let nodeChanges = {};
   let current = fixture.current ?? null;
   let job;
   let jobReads = 0;
@@ -62,7 +63,10 @@ async function open(path, fixture = {}, locale = 'en') {
     if (path === '/api/admin/health') return json({ status: 'ok' });
     if (path === '/api/admin/me') return json({ user: { id: 'admin', email: 'test@example.invalid', roles: ['super_admin'] } });
     if (path === '/api/v1/servers') return json({ items: [server] });
-    if (path === base) return json(server);
+    if (path === base) {
+      if (method === 'PATCH') nodeChanges = { ...nodeChanges, ...route.request().postDataJSON() };
+      return json({ ...server, ...nodeChanges });
+    }
     if (path === '/api/v1/routing-profiles') return json({ items: [] });
     if (path === `${base}/routing-profile`) return json({ serverId: id, routingProfile: null });
     if (path === `${base}/protocol-settings`) {
@@ -243,6 +247,22 @@ test('protocol load feedback leaves space below the panel header', async () => {
     const headerBox = await panel.locator('.panel-header').boundingBox();
     const feedbackBox = await feedback.boundingBox();
     assert.ok(feedbackBox.y - headerBox.y - headerBox.height >= 8, 'space above load feedback');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('node address editing previews the client endpoint and saves the address pair', async () => {
+  const { page, errors } = await open(`/servers/${id}/settings`);
+  try {
+    await page.getByRole('button', { name: 'Edit server', exact: true }).click();
+    const form = page.locator('.server-edit-form');
+    await form.getByLabel('Public IP', { exact: true }).fill('192.0.2.11');
+    await form.getByLabel('Client connection hostname').fill('vpn.example.com');
+    await form.getByText('Client endpoint: 192.0.2.10 → vpn.example.com', { exact: true }).waitFor();
+    const patch = page.waitForRequest(request => request.method() === 'PATCH' && new URL(request.url()).pathname === base);
+    await form.getByRole('button', { name: 'Save changes' }).click();
+    assert.deepEqual((await patch).postDataJSON(), { publicIp: '192.0.2.11', clientHostname: 'vpn.example.com' });
+    await page.getByText('vpn.example.com', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
