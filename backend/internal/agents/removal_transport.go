@@ -14,7 +14,7 @@ import (
 
 var ErrRemovalExchangeRejected = errors.New("credential removal exchange rejected")
 
-// RemovalTransport must use the isolated coordinator connection. The regular
+// RemovalTransport uses a dedicated exchange connection. The regular
 // Agent task repository does not have access to held-removal claims or results.
 type RemovalTransport interface {
 	ClaimHeldRemoval(context.Context, string) (*AgentDeliveryTask, error)

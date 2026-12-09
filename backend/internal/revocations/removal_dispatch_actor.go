@@ -18,7 +18,7 @@ func lockRemovalDispatchActor(ctx context.Context, tx pgx.Tx, u auth.Authenticat
 }
 
 // IDs must originate from the immutable approved dispatch, never an Agent
-// request. Reuse the same live-human SQL gate for issuance and delivery.
+// request.
 func lockRemovalDispatchSubject(ctx context.Context, tx pgx.Tx, id, session string) error {
 	if !evidenceID.MatchString(id) || !evidenceID.MatchString(session) {
 		return ErrPreflight
@@ -32,8 +32,24 @@ func lockRemovalDispatchSubject(ctx context.Context, tx pgx.Tx, id, session stri
 		WHERE u.id=$1::uuid AND s.id=$2::uuid FOR SHARE OF u,s`, id, session).Scan(&locked); err != nil || locked != id {
 		return ErrPreflight
 	}
+	return checkLockedRemovalDispatchSubject(ctx, tx, id, session)
+}
+
+func lockHeldRemovalSubject(ctx context.Context, tx pgx.Tx, id, session string) error {
+	if !evidenceID.MatchString(id) || !evidenceID.MatchString(session) {
+		return ErrPreflight
+	}
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT routegate_dispatch.lock_exchange_subject($1::uuid,$2::uuid)`,
+		id, session).Scan(&locked); err != nil || !locked {
+		return ErrPreflight
+	}
+	return checkLockedRemovalDispatchSubject(ctx, tx, id, session)
+}
+
+func checkLockedRemovalDispatchSubject(ctx context.Context, tx pgx.Tx, id, session string) error {
 	var allowed bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
 	SELECT 1 FROM users u JOIN auth_sessions s ON s.user_id=u.id
 	WHERE u.id=$1::uuid AND s.id=$2::uuid AND u.status='active'
 	AND u.user_type='human' AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()

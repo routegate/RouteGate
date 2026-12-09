@@ -23,15 +23,8 @@ type heldAgentRemoval struct {
 // lockHeldRemovalAgent serializes against issuance, token rotation and result
 // submission using the same server-first order. Recheck the bearer after wait.
 func lockHeldRemovalAgent(ctx context.Context, tx pgx.Tx, tokenHash string) (agentID string, err error) {
-	var node string
-	if err := tx.QueryRow(ctx, `SELECT server_id::text FROM agents WHERE token_hash=$1`, tokenHash).Scan(&node); err != nil {
-		return "", err
-	}
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM servers WHERE id=$1::uuid FOR UPDATE`, node).Scan(&node); err != nil {
-		return "", err
-	}
-	err = tx.QueryRow(ctx, `SELECT id::text FROM agents WHERE token_hash=$1 AND server_id=$2::uuid FOR UPDATE`,
-		tokenHash, node).Scan(&agentID)
+	err = tx.QueryRow(ctx, `SELECT id::text FROM routegate_dispatch.lock_exchange_agent($1) AS locked(id)
+WHERE id IS NOT NULL`, tokenHash).Scan(&agentID)
 	return agentID, err
 }
 
@@ -90,7 +83,7 @@ func (s *Service) ClaimHeldRemoval(ctx context.Context, tokenHash string) (*agen
 	if _, ok := normalizedRemovalUUID(h.vlessUUID); !ok {
 		return nil, agents.ErrRemovalExchangeRejected
 	}
-	if err := lockRemovalDispatchSubject(ctx, tx, h.actorID, h.sessionID); err != nil {
+	if err := lockHeldRemovalSubject(ctx, tx, h.actorID, h.sessionID); err != nil {
 		return nil, agents.ErrRemovalExchangeRejected
 	}
 	b := h.binding

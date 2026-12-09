@@ -121,9 +121,10 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, message)); err != nil {
 		t.Fatal(err)
 	}
-	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
+	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), runtime)
 	mux := http.NewServeMux()
-	manager.MountHeldRemoval(mux, f.svc)
+	exchange := heldExchangeService(t, f, true, true)
+	manager.MountHeldRemoval(mux, exchange)
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
 	expectRecovery := fault == "restart_failure"
@@ -176,7 +177,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}))
 	defer httpManager.Close()
 	// Pin expected data from the real claim; the child claims again over HTTP.
-	task, err := f.svc.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
+	task, err := exchange.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
 	if err != nil || task == nil {
 		t.Fatal("initial held claim", err)
 	}
@@ -249,7 +250,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
  JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
 		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
 	}
-	testRemovalTerminalCommit(t, f, runtime, coordinator, decision, proof, signature, token)
+	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, proof, signature, token)
 }
 
 func approveRealityRecovery(f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
@@ -377,7 +378,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	return proof, sign(proof, private)
 }
 
-func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string) {
+func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, exchange agents.RemovalTransport, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string) {
 	t.Helper()
 	var originalUUID, remainingID, stale, conflictNode string
 	var targetTokens int
@@ -490,7 +491,7 @@ JOIN routegate_dispatch.retired_vless_credentials x ON x.operation_id=r.id
 WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID, targetTokens).Scan(&exact, &report); err != nil || !exact {
 		t.Fatal("terminal state did not agree with evidence, applied membership or subscriptions", err)
 	}
-	if err := f.svc.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
+	if err := exchange.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
 		t.Fatal("exact Agent result replay failed after confirmation", err)
 	}
 	// Trigger lookups must be independent of the runtime session's search_path.

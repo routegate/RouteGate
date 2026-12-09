@@ -2,8 +2,12 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,9 +16,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ikaevus/routegate/backend/internal/agents"
 	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestCredentialRemovalDispatchAdmissionAgentExchange(t *testing.T) {
@@ -63,9 +70,6 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 		t.Fatal(err)
 	}
 	runtime, _ := heldIssuanceRuntime(t, f)
-	if _, err := revocations.NewService(runtime).ClaimHeldRemoval(f.ctx, agents.HashToken(token)); err == nil {
-		t.Fatal("ordinary Manager role accessed the held exchange")
-	}
 	unrelatedToken, err := agents.GenerateAgentToken()
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +79,11 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	}
 	handler := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
 	mux := http.NewServeMux()
-	handler.MountHeldRemoval(mux, f.svc)
+	handler.MountHeldRemoval(mux, heldExchangeService(t, f, recovery, false))
+	var denied *pgconn.PgError
+	if _, err := revocations.NewService(runtime).ClaimHeldRemoval(f.ctx, agents.HashToken(token)); !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatal("ordinary Manager role must be denied access to the held exchange", err)
+	}
 	const removalPath = "/api/v1/agent/credential-removals/"
 	serve := func(path, bearer string, body []byte, want int) []byte {
 		t.Helper()
@@ -190,4 +198,108 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	if _, err := f.pool.Exec(f.ctx, string(down)); err == nil {
 		t.Fatal("downgrade erased Agent claim and evidence")
 	}
+}
+
+// This login is limited to the existing Agent exchange transactions in the
+// disposable rehearsal. The Coordinator keeps a separate owner connection.
+func heldExchangeService(t *testing.T, f dispatchGateFixture, recovery, terminal bool) *revocations.Service {
+	t.Helper()
+	const role = "rg140_test_agent_exchange"
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	password := hex.EncodeToString(raw[:])
+	if _, err := f.pool.Exec(f.ctx, "CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+password+"'"); err != nil {
+		t.Fatal("create disposable exchange login", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := f.pool.Exec(ctx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := f.pool.Exec(f.ctx, `
+GRANT USAGE ON SCHEMA public, routegate_dispatch TO rg140_test_agent_exchange;
+GRANT EXECUTE ON FUNCTION routegate_dispatch.lock_exchange_agent(text),
+ routegate_dispatch.lock_exchange_subject(uuid,uuid) TO rg140_test_agent_exchange;
+GRANT SELECT (id, server_id, status, credential_generation, last_authenticated_heartbeat_generation,
+ last_authenticated_heartbeat_at, capabilities) ON public.agents TO rg140_test_agent_exchange;
+GRANT SELECT (id, vless_port, status, active_config_version_id) ON public.servers TO rg140_test_agent_exchange;
+GRANT SELECT (id, state, vpn_account_id, server_id, agent_id, agent_credential_generation,
+ baseline_version_id, candidate_hash, baseline_runtime_hash, candidate_runtime_hash,
+ account_status, candidate_config) ON public.vpn_credential_revocations TO rg140_test_agent_exchange;
+GRANT SELECT (operation_id, actor_user_id, actor_session_id, expires_at)
+ ON public.vpn_credential_removal_dispatch_authorizations TO rg140_test_agent_exchange;
+GRANT SELECT (id, server_id, status, vless_uuid) ON public.vpn_accounts TO rg140_test_agent_exchange;
+GRANT SELECT (id, server_id, status, config_hash, rendered_config)
+ ON public.config_versions TO rg140_test_agent_exchange;
+GRANT SELECT (id, server_id, agent_id, config_version_id, status, action)
+ ON public.config_apply_jobs TO rg140_test_agent_exchange;
+GRANT SELECT (id, status, user_type) ON public.users TO rg140_test_agent_exchange;
+GRANT SELECT (id, user_id, revoked_at, expires_at) ON public.auth_sessions TO rg140_test_agent_exchange;
+GRANT SELECT (id, code) ON public.roles, public.permissions TO rg140_test_agent_exchange;
+GRANT SELECT (user_id, role_id) ON public.user_roles TO rg140_test_agent_exchange;
+GRANT SELECT (role_id, permission_id) ON public.role_permissions TO rg140_test_agent_exchange;
+GRANT SELECT (operation_id, job_id, version_id) ON routegate_dispatch.held_removals TO rg140_test_agent_exchange;
+GRANT SELECT (operation_id, claimed_at, delivery_expires_at), INSERT (operation_id, delivery_expires_at)
+ ON routegate_dispatch.removal_claims TO rg140_test_agent_exchange;
+GRANT SELECT (operation_id, evidence), INSERT (operation_id, evidence)
+ ON routegate_dispatch.removal_results TO rg140_test_agent_exchange;
+`); err != nil {
+		t.Fatal("grant claim and result privileges", err)
+	}
+	if recovery {
+		if _, err := f.pool.Exec(f.ctx, `
+GRANT SELECT (attempt_id, operation_id, previous_attempt_id, expires_at, decision, signature)
+ ON routegate_dispatch.removal_recovery_approvals TO rg140_test_agent_exchange;
+GRANT SELECT (attempt_id, observation), INSERT (attempt_id, observation)
+ ON routegate_dispatch.removal_recovery_observations TO rg140_test_agent_exchange;
+`); err != nil {
+			t.Fatal("grant recovery exchange privileges", err)
+		}
+	}
+	if terminal {
+		if _, err := f.pool.Exec(f.ctx, `GRANT SELECT (operation_id)
+ ON routegate_dispatch.confirmed_removals TO rg140_test_agent_exchange`); err != nil {
+			t.Fatal("grant terminal replay read", err)
+		}
+	}
+	cfg, err := pgxpool.ParseConfig(os.Getenv("ROUTEGATE_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.User = role
+	cfg.ConnConfig.Password = password
+	exchange, err := pgxpool.NewWithConfig(f.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(exchange.Close)
+	denied := func(query string) {
+		t.Helper()
+		_, err := exchange.Exec(f.ctx, query)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("exchange login must be denied %s, got %v", query, err)
+		}
+	}
+	denied("SELECT routegate_dispatch.issue_held_removal(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)")
+	denied("UPDATE public.servers SET active_config_version_id=NULL WHERE false")
+	denied("UPDATE public.agents SET credential_generation=0 WHERE false")
+	denied("UPDATE public.auth_sessions SET revoked_at=NULL WHERE false")
+	denied("DELETE FROM public.role_permissions WHERE false")
+	denied("UPDATE public.vpn_credential_revocations SET state='confirmed' WHERE false")
+	denied("SELECT token_hash FROM public.agents LIMIT 0")
+	denied("INSERT INTO routegate_dispatch.held_removals(operation_id) SELECT NULL::uuid WHERE false")
+	denied("UPDATE routegate_dispatch.removal_results SET evidence='{}' WHERE false")
+	if recovery {
+		denied("INSERT INTO routegate_dispatch.removal_recovery_approvals(attempt_id) SELECT NULL::uuid WHERE false")
+	}
+	if terminal {
+		denied("SELECT routegate_dispatch.confirm_held_removal(NULL,NULL,NULL,NULL)")
+		denied("INSERT INTO routegate_dispatch.confirmed_removals(operation_id) SELECT NULL::uuid WHERE false")
+	}
+	return revocations.NewService(exchange)
 }

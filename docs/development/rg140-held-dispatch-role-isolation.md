@@ -17,13 +17,20 @@ side. The issuance function relies on its caller to verify the signature
 before invoking the SQL writer. Granting ordinary Manager or an Agent-facing
 exchange login access to that writer would cross the approval boundary.
 
-Before enabling the production path, provision the trust anchors and separate
-the Agent exchange login from the trusted issuance and terminal writers.
-Acceptance must exercise deny-by-default access from both ordinary Manager
-and the exchange login, followed by the existing signed issue, Agent result,
-independent verification and terminal replay scenario with the deployed
-identities. Keep the protected schema outside the numbered migration catalog
-until the deployment arrangement is accepted.
+The disposable HTTP and Reality rehearsals give the Agent exchange a separate
+login. It can read the columns needed for exchange and append claims, results
+and recovery observations. Two restricted functions take the Agent and human
+locks required for delivery. The login has no UPDATE grant on the locked
+tables and cannot execute the issuance or confirmation writers or insert
+recovery approvals. Ordinary Manager stays outside the protected schema.
+
+The exchange login can read relevant columns across rows and append exchange
+evidence directly. The rehearsal therefore tests separation from the trusted
+writers. The Coordinator still uses the owner pool and confirmation still
+requires independent traffic verification. Production needs supported
+provisioning of the service identities and trust anchors, an authenticated
+Agent transport, and acceptance with the deployed identities. Keep the
+protected schema outside the numbered migration catalog until then.
 
 ## Historical integration checkpoint — 23 November 2026
 
