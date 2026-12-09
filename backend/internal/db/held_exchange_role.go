@@ -15,8 +15,8 @@ import (
 var heldExchangeGrants string
 
 // ProvisionHeldExchangeLogin creates a new login for the held Agent exchange.
-// The migrator verifies the independent Manager runtime before calling it.
-func ProvisionHeldExchangeLogin(ctx context.Context, owner *pgxpool.Pool, runtimeUser, migrationsDir, name, password string) error {
+// The administrative login is distinct from the ordinary database owner.
+func ProvisionHeldExchangeLogin(ctx context.Context, admin *pgxpool.Pool, runtimeUser, migrationsDir, name, password string) error {
 	if !runtimeRoleName.MatchString(name) || strings.HasPrefix(name, "pg_") {
 		return fmt.Errorf("invalid held exchange role name")
 	}
@@ -26,7 +26,7 @@ func ProvisionHeldExchangeLogin(ctx context.Context, owner *pgxpool.Pool, runtim
 	if name == runtimeUser {
 		return ErrUnseparatedMigrationCredentials
 	}
-	tx, err := owner.Begin(ctx)
+	tx, err := admin.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -42,17 +42,18 @@ func ProvisionHeldExchangeLogin(ctx context.Context, owner *pgxpool.Pool, runtim
 		return err
 	}
 	var database string
-	var ownsDispatch bool
+	var authorized bool
 	if err := tx.QueryRow(ctx, `SELECT d.datname, session_user=current_user
-		AND pg_get_userbyid(d.datdba)=session_user
+		AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolsuper)
 		AND EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname='routegate_dispatch'
-			AND pg_get_userbyid(n.nspowner)=session_user)
+			AND n.nspowner=d.datdba)
+		AND NOT pg_has_role($1::name, d.datdba, 'MEMBER')
 		AND NOT pg_has_role($1::name, session_user, 'MEMBER')
-		FROM pg_database d WHERE d.datname=current_database()`, runtimeUser).Scan(&database, &ownsDispatch); err != nil {
+		FROM pg_database d WHERE d.datname=current_database()`, runtimeUser).Scan(&database, &authorized); err != nil {
 		return err
 	}
-	if !ownsDispatch {
-		return fmt.Errorf("held exchange provisioning requires the direct owner of the database and protected schema")
+	if !authorized {
+		return fmt.Errorf("held exchange provisioning requires a PostgreSQL administrator, the owner-installed protected schema and a separate Manager login")
 	}
 	var runtimeAccess bool
 	if err := tx.QueryRow(ctx, heldDispatchNamespaceAccess, runtimeUser).Scan(&runtimeAccess); err != nil {

@@ -25,16 +25,20 @@ tables and cannot execute the issuance or confirmation writers or insert
 recovery approvals. Ordinary Manager stays outside the protected schema.
 
 The dedicated migrator provisions this login after the protected schema has
-been installed. In the same privileged environment as the schema-install
-command, run the following from the release directory with both database
-URLs configured. Supply a previously preserved 64-character hexadecimal
-password from a restricted file. The command takes the password on stdin
-and activates SCRAM authentication only after the role and grants pass
-verification. It refuses an existing role or database-wide PUBLIC grants
+been installed by the database owner. Run the role command as the PostgreSQL
+administrator, following the same separation as Manager runtime role
+provisioning. Supply the existing Manager role name and a previously
+preserved 64-character hexadecimal password from a restricted file.
+The command reads the password on stdin and activates SCRAM authentication
+after applying the grants. It refuses an existing role or PUBLIC grants
 that would widen the exchange role's privileges.
 
 ```sh
-./routegate-migrate --create-held-exchange-role routegate_agent_exchange < exchange-password
+cd /opt/routegate-manager
+runuser -u postgres -- env -i PATH=/usr/bin:/bin \
+  'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
+  /usr/local/bin/routegate-migrate --create-held-exchange-role routegate_agent_exchange \
+  --held-exchange-manager-role routegate_runtime < exchange-password
 ```
 
 The exchange login can read relevant columns across rows and append exchange

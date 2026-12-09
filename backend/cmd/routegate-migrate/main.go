@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/ikaevus/routegate/backend/internal/db"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Explicit opt-in one-shot migrator, shipped with the matching Manager and SQL.
@@ -27,15 +26,19 @@ func main() {
 	initialize := flag.Bool("initialize-schema", false, "apply canonical schema using only the explicit database owner connection, before runtime provisioning")
 	installDispatch := flag.Bool("install-held-dispatch-schema", false, "install the protected revocation schema on an externally migrated database")
 	exchangeRole := flag.String("create-held-exchange-role", "", "create a new held Agent exchange login and read its 64-character hex password from stdin")
+	exchangeManager := flag.String("held-exchange-manager-role", "", "with --create-held-exchange-role only: name of the existing independent Manager PostgreSQL role")
 	passwordStdin := flag.Bool("runtime-password-stdin", false, "with --create-runtime-role only: read a preserved 64-character hex password from stdin and atomically enable LOGIN")
 	flag.Parse()
-	requested, exchangeRequested := false, false
+	requested, exchangeRequested, managerSpecified := false, false, false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "create-runtime-role" {
 			requested = true
 		}
 		if f.Name == "create-held-exchange-role" {
 			exchangeRequested = true
+		}
+		if f.Name == "held-exchange-manager-role" {
+			managerSpecified = true
 		}
 	})
 	modes := 0
@@ -44,7 +47,7 @@ func main() {
 			modes++
 		}
 	}
-	if modes > 1 || (*passwordStdin && !requested) || flag.NArg() != 0 || (requested && *runtimeRole == "") || (exchangeRequested && *exchangeRole == "") {
+	if modes > 1 || (*passwordStdin && !requested) || flag.NArg() != 0 || (requested && *runtimeRole == "") || managerSpecified != exchangeRequested || (exchangeRequested && (*exchangeRole == "" || *exchangeManager == "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -55,19 +58,17 @@ func main() {
 	if *initialize {
 		err = initializeSchema(ctx, logger)
 	} else if *installDispatch {
-		err = runMode(ctx, logger, false, db.InstallHeldDispatchSchema)
+		err = runMode(ctx, logger, false, true)
 	} else if exchangeRequested {
 		var password string
 		password, err = readRolePassword(os.Stdin)
 		if err == nil {
-			err = runMode(ctx, logger, false, func(ctx context.Context, owner *pgxpool.Pool, runtimeUser, dir string) error {
-				return db.ProvisionHeldExchangeLogin(ctx, owner, runtimeUser, dir, *exchangeRole, password)
-			})
+			err = createHeldExchangeRole(ctx, logger, *exchangeManager, *exchangeRole, password)
 		}
 	} else if *checkConversion {
 		err = checkConversionTarget(ctx, os.Stdin)
 	} else if *checkConnections {
-		err = runMode(ctx, logger, false, nil)
+		err = runMode(ctx, logger, false, false)
 	} else if *checkOnly {
 		err = checkRuntime(ctx)
 	} else if requested {
@@ -99,6 +100,23 @@ func readRolePassword(in io.Reader) (string, error) {
 	return password, nil
 }
 
+func createHeldExchangeRole(ctx context.Context, logger *slog.Logger, runtimeRole, name, password string) error {
+	adminURL := os.Getenv("ROUTEGATE_MIGRATOR_DATABASE_URL")
+	if adminURL == "" {
+		return errors.New("ROUTEGATE_MIGRATOR_DATABASE_URL is required for role provisioning")
+	}
+	admin, err := db.Connect(ctx, adminURL, logger)
+	if err != nil {
+		return err
+	}
+	defer admin.Close()
+	if err := db.ProvisionHeldExchangeLogin(ctx, admin, runtimeRole, "migrations", name, password); err != nil {
+		return err
+	}
+	logger.Info("created held Agent exchange role")
+	return nil
+}
+
 func createRuntimeRole(ctx context.Context, logger *slog.Logger, name, password string) error {
 	// No role adoption, credential rotation or ACL repair. This
 	// owner connection is explicit and is never placed in the Manager service.
@@ -127,10 +145,10 @@ func createRuntimeRole(ctx context.Context, logger *slog.Logger, name, password 
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
-	return runMode(ctx, logger, true, nil)
+	return runMode(ctx, logger, true, false)
 }
 
-func runMode(ctx context.Context, logger *slog.Logger, apply bool, dispatchSetup func(context.Context, *pgxpool.Pool, string, string) error) error {
+func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bool) error {
 	migratorURL := os.Getenv("ROUTEGATE_MIGRATOR_DATABASE_URL")
 	runtimeURL := os.Getenv("ROUTEGATE_DATABASE_URL")
 	if err := db.ValidateDedicatedMigrationURLs(migratorURL, runtimeURL); err != nil {
@@ -178,12 +196,12 @@ func runMode(ctx context.Context, logger *slog.Logger, apply bool, dispatchSetup
 	if err = db.CheckExternalMigrationRuntime(ctx, runtime, "migrations"); err != nil {
 		return err
 	}
-	if dispatchSetup != nil {
-		if err = dispatchSetup(ctx, owner, runtimeUser, "migrations"); err != nil {
+	if installDispatch {
+		if err = db.InstallHeldDispatchSchema(ctx, owner, runtimeUser, "migrations"); err != nil {
 			return err
 		}
 	}
-	logger.Info("database verification complete", "migrations_applied", apply, "dispatch_setup_completed", dispatchSetup != nil)
+	logger.Info("database verification complete", "migrations_applied", apply, "dispatch_schema_installed", installDispatch)
 	return nil
 }
 

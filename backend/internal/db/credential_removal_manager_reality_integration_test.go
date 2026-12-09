@@ -124,9 +124,9 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), runtime)
 	mux := http.NewServeMux()
 	exchange := heldExchangeService(t, f, func(role, password string) error {
-		provision := exec.CommandContext(f.ctx, migrator, "--create-held-exchange-role", role)
+		provision := exec.CommandContext(f.ctx, migrator, "--create-held-exchange-role", role, "--held-exchange-manager-role", runtimeUser)
 		provision.Dir = install.Dir
-		provision.Env = install.Env
+		provision.Env = append(os.Environ(), "ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN)
 		provision.Stdin = strings.NewReader(password + "\n")
 		return provision.Run()
 	})
