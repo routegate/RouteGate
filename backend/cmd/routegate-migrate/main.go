@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/ikaevus/routegate/backend/internal/db"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Explicit opt-in one-shot migrator, shipped with the matching Manager and SQL.
@@ -25,15 +26,25 @@ func main() {
 	checkConnections := flag.Bool("check-connections", false, "verify both independent database identities and runtime grants without applying migrations")
 	initialize := flag.Bool("initialize-schema", false, "apply canonical schema using only the explicit database owner connection, before runtime provisioning")
 	installDispatch := flag.Bool("install-held-dispatch-schema", false, "install the protected revocation schema on an externally migrated database")
+	exchangeRole := flag.String("create-held-exchange-role", "", "create a new held Agent exchange login and read its 64-character hex password from stdin")
 	passwordStdin := flag.Bool("runtime-password-stdin", false, "with --create-runtime-role only: read a preserved 64-character hex password from stdin and atomically enable LOGIN")
 	flag.Parse()
-	requested := false
+	requested, exchangeRequested := false, false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "create-runtime-role" {
 			requested = true
 		}
+		if f.Name == "create-held-exchange-role" {
+			exchangeRequested = true
+		}
 	})
-	if (*checkConversion && (requested || *initialize || *installDispatch || *checkOnly || *checkConnections)) || (*installDispatch && (requested || *initialize || *checkOnly || *checkConnections)) || (*passwordStdin && !requested) || (*initialize && (requested || *checkOnly || *checkConnections)) || flag.NArg() != 0 || (requested && (*runtimeRole == "" || *checkOnly || *checkConnections)) || (*checkOnly && *checkConnections) {
+	modes := 0
+	for _, enabled := range []bool{requested, exchangeRequested, *checkConversion, *initialize, *installDispatch, *checkOnly, *checkConnections} {
+		if enabled {
+			modes++
+		}
+	}
+	if modes > 1 || (*passwordStdin && !requested) || flag.NArg() != 0 || (requested && *runtimeRole == "") || (exchangeRequested && *exchangeRole == "") {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -44,22 +55,25 @@ func main() {
 	if *initialize {
 		err = initializeSchema(ctx, logger)
 	} else if *installDispatch {
-		err = runMode(ctx, logger, false, true)
+		err = runMode(ctx, logger, false, db.InstallHeldDispatchSchema)
+	} else if exchangeRequested {
+		var password string
+		password, err = readRolePassword(os.Stdin)
+		if err == nil {
+			err = runMode(ctx, logger, false, func(ctx context.Context, owner *pgxpool.Pool, runtimeUser, dir string) error {
+				return db.ProvisionHeldExchangeLogin(ctx, owner, runtimeUser, dir, *exchangeRole, password)
+			})
+		}
 	} else if *checkConversion {
 		err = checkConversionTarget(ctx, os.Stdin)
 	} else if *checkConnections {
-		err = runMode(ctx, logger, false, false)
+		err = runMode(ctx, logger, false, nil)
 	} else if *checkOnly {
 		err = checkRuntime(ctx)
 	} else if requested {
 		var password string
 		if *passwordStdin {
-			var input []byte
-			input, err = io.ReadAll(io.LimitReader(os.Stdin, 66))
-			password = strings.TrimSuffix(string(input), "\n")
-			if err == nil && len(password) != 64 {
-				err = errors.New("runtime password stdin requires exactly 64 hex characters")
-			}
+			password, err = readRolePassword(os.Stdin)
 		}
 		if err == nil {
 			err = createRuntimeRole(ctx, logger, *runtimeRole, password)
@@ -71,6 +85,18 @@ func main() {
 		logger.Error("dedicated migration stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func readRolePassword(in io.Reader) (string, error) {
+	input, err := io.ReadAll(io.LimitReader(in, 66))
+	if err != nil {
+		return "", err
+	}
+	password := strings.TrimSuffix(string(input), "\n")
+	if len(password) != 64 {
+		return "", errors.New("role password stdin requires exactly 64 hex characters")
+	}
+	return password, nil
 }
 
 func createRuntimeRole(ctx context.Context, logger *slog.Logger, name, password string) error {
@@ -101,10 +127,10 @@ func createRuntimeRole(ctx context.Context, logger *slog.Logger, name, password 
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
-	return runMode(ctx, logger, true, false)
+	return runMode(ctx, logger, true, nil)
 }
 
-func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bool) error {
+func runMode(ctx context.Context, logger *slog.Logger, apply bool, dispatchSetup func(context.Context, *pgxpool.Pool, string, string) error) error {
 	migratorURL := os.Getenv("ROUTEGATE_MIGRATOR_DATABASE_URL")
 	runtimeURL := os.Getenv("ROUTEGATE_DATABASE_URL")
 	if err := db.ValidateDedicatedMigrationURLs(migratorURL, runtimeURL); err != nil {
@@ -152,12 +178,12 @@ func runMode(ctx context.Context, logger *slog.Logger, apply, installDispatch bo
 	if err = db.CheckExternalMigrationRuntime(ctx, runtime, "migrations"); err != nil {
 		return err
 	}
-	if installDispatch {
-		if err = db.InstallHeldDispatchSchema(ctx, owner, runtimeUser, "migrations"); err != nil {
+	if dispatchSetup != nil {
+		if err = dispatchSetup(ctx, owner, runtimeUser, "migrations"); err != nil {
 			return err
 		}
 	}
-	logger.Info("database verification complete", "migrations_applied", apply, "dispatch_schema_installed", installDispatch)
+	logger.Info("database verification complete", "migrations_applied", apply, "dispatch_setup_completed", dispatchSetup != nil)
 	return nil
 }
 

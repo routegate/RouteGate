@@ -42,22 +42,22 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
 	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
-	installHeldIssuanceFixture(t, f)
-	sql, err := os.ReadFile("testdata/held_dispatch/exchange.up.sql")
-	if err != nil {
+	runtime, runtimeUser := heldIssuanceRuntime(t, f)
+	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, "../../migrations"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.pool.Exec(f.ctx, string(sql)); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := f.pool.Exec(ctx, "DROP SCHEMA routegate_dispatch CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	provision := func(role, password string) error {
+		return ProvisionHeldExchangeLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
 	}
-	if recovery {
-		sql, err := os.ReadFile("testdata/held_dispatch/recovery.up.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.pool.Exec(f.ctx, string(sql)); err != nil {
-			t.Fatal(err)
-		}
+	if !recovery {
+		checkHeldExchangeProvisioningRefusesPublicGrants(t, f, provision)
 	}
 	if _, err := f.svc.StagePreparedCredentialRemoval(f.ctx, f.operation, f.nonce, true); err != nil {
 		t.Fatal(err)
@@ -69,7 +69,6 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, data)); err != nil {
 		t.Fatal(err)
 	}
-	runtime, _ := heldIssuanceRuntime(t, f)
 	unrelatedToken, err := agents.GenerateAgentToken()
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +78,7 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	}
 	handler := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
 	mux := http.NewServeMux()
-	handler.MountHeldRemoval(mux, heldExchangeService(t, f, recovery, false))
+	handler.MountHeldRemoval(mux, heldExchangeService(t, f, provision))
 	var denied *pgconn.PgError
 	if _, err := revocations.NewService(runtime).ClaimHeldRemoval(f.ctx, agents.HashToken(token)); !errors.As(err, &denied) || denied.Code != "42501" {
 		t.Fatal("ordinary Manager role must be denied access to the held exchange", err)
@@ -202,7 +201,7 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 
 // This login is limited to the existing Agent exchange transactions in the
 // disposable rehearsal. The Coordinator keeps a separate owner connection.
-func heldExchangeService(t *testing.T, f dispatchGateFixture, recovery, terminal bool) *revocations.Service {
+func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *revocations.Service {
 	t.Helper()
 	const role = "rg140_test_agent_exchange"
 	var raw [32]byte
@@ -210,7 +209,7 @@ func heldExchangeService(t *testing.T, f dispatchGateFixture, recovery, terminal
 		t.Fatal(err)
 	}
 	password := hex.EncodeToString(raw[:])
-	if _, err := f.pool.Exec(f.ctx, "CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+password+"'"); err != nil {
+	if err := provision(role, password); err != nil {
 		t.Fatal("create disposable exchange login", err)
 	}
 	t.Cleanup(func() {
@@ -220,51 +219,8 @@ func heldExchangeService(t *testing.T, f dispatchGateFixture, recovery, terminal
 			t.Error(err)
 		}
 	})
-	if _, err := f.pool.Exec(f.ctx, `
-GRANT USAGE ON SCHEMA public, routegate_dispatch TO rg140_test_agent_exchange;
-GRANT EXECUTE ON FUNCTION routegate_dispatch.lock_exchange_agent(text),
- routegate_dispatch.lock_exchange_subject(uuid,uuid) TO rg140_test_agent_exchange;
-GRANT SELECT (id, server_id, status, credential_generation, last_authenticated_heartbeat_generation,
- last_authenticated_heartbeat_at, capabilities) ON public.agents TO rg140_test_agent_exchange;
-GRANT SELECT (id, vless_port, status, active_config_version_id) ON public.servers TO rg140_test_agent_exchange;
-GRANT SELECT (id, state, vpn_account_id, server_id, agent_id, agent_credential_generation,
- baseline_version_id, candidate_hash, baseline_runtime_hash, candidate_runtime_hash,
- account_status, candidate_config) ON public.vpn_credential_revocations TO rg140_test_agent_exchange;
-GRANT SELECT (operation_id, actor_user_id, actor_session_id, expires_at)
- ON public.vpn_credential_removal_dispatch_authorizations TO rg140_test_agent_exchange;
-GRANT SELECT (id, server_id, status, vless_uuid) ON public.vpn_accounts TO rg140_test_agent_exchange;
-GRANT SELECT (id, server_id, status, config_hash, rendered_config)
- ON public.config_versions TO rg140_test_agent_exchange;
-GRANT SELECT (id, server_id, agent_id, config_version_id, status, action)
- ON public.config_apply_jobs TO rg140_test_agent_exchange;
-GRANT SELECT (id, status, user_type) ON public.users TO rg140_test_agent_exchange;
-GRANT SELECT (id, user_id, revoked_at, expires_at) ON public.auth_sessions TO rg140_test_agent_exchange;
-GRANT SELECT (id, code) ON public.roles, public.permissions TO rg140_test_agent_exchange;
-GRANT SELECT (user_id, role_id) ON public.user_roles TO rg140_test_agent_exchange;
-GRANT SELECT (role_id, permission_id) ON public.role_permissions TO rg140_test_agent_exchange;
-GRANT SELECT (operation_id, job_id, version_id) ON routegate_dispatch.held_removals TO rg140_test_agent_exchange;
-GRANT SELECT (operation_id, claimed_at, delivery_expires_at), INSERT (operation_id, delivery_expires_at)
- ON routegate_dispatch.removal_claims TO rg140_test_agent_exchange;
-GRANT SELECT (operation_id, evidence), INSERT (operation_id, evidence)
- ON routegate_dispatch.removal_results TO rg140_test_agent_exchange;
-`); err != nil {
-		t.Fatal("grant claim and result privileges", err)
-	}
-	if recovery {
-		if _, err := f.pool.Exec(f.ctx, `
-GRANT SELECT (attempt_id, operation_id, previous_attempt_id, expires_at, decision, signature)
- ON routegate_dispatch.removal_recovery_approvals TO rg140_test_agent_exchange;
-GRANT SELECT (attempt_id, observation), INSERT (attempt_id, observation)
- ON routegate_dispatch.removal_recovery_observations TO rg140_test_agent_exchange;
-`); err != nil {
-			t.Fatal("grant recovery exchange privileges", err)
-		}
-	}
-	if terminal {
-		if _, err := f.pool.Exec(f.ctx, `GRANT SELECT (operation_id)
- ON routegate_dispatch.confirmed_removals TO rg140_test_agent_exchange`); err != nil {
-			t.Fatal("grant terminal replay read", err)
-		}
+	if err := provision(role, strings.Repeat("b", 64)); err == nil {
+		t.Fatal("provisioning adopted an existing exchange login")
 	}
 	cfg, err := pgxpool.ParseConfig(os.Getenv("ROUTEGATE_TEST_DATABASE_URL"))
 	if err != nil {
@@ -277,6 +233,9 @@ GRANT SELECT (attempt_id, observation), INSERT (attempt_id, observation)
 		t.Fatal(err)
 	}
 	t.Cleanup(exchange.Close)
+	if err := exchange.Ping(f.ctx); err != nil {
+		t.Fatal("original exchange credentials failed after the duplicate provisioning attempt", err)
+	}
 	denied := func(query string) {
 		t.Helper()
 		_, err := exchange.Exec(f.ctx, query)
@@ -294,12 +253,24 @@ GRANT SELECT (attempt_id, observation), INSERT (attempt_id, observation)
 	denied("SELECT token_hash FROM public.agents LIMIT 0")
 	denied("INSERT INTO routegate_dispatch.held_removals(operation_id) SELECT NULL::uuid WHERE false")
 	denied("UPDATE routegate_dispatch.removal_results SET evidence='{}' WHERE false")
-	if recovery {
-		denied("INSERT INTO routegate_dispatch.removal_recovery_approvals(attempt_id) SELECT NULL::uuid WHERE false")
-	}
-	if terminal {
-		denied("SELECT routegate_dispatch.confirm_held_removal(NULL,NULL,NULL,NULL)")
-		denied("INSERT INTO routegate_dispatch.confirmed_removals(operation_id) SELECT NULL::uuid WHERE false")
-	}
+	denied("INSERT INTO routegate_dispatch.removal_recovery_approvals(attempt_id) SELECT NULL::uuid WHERE false")
+	denied("SELECT routegate_dispatch.confirm_held_removal(NULL,NULL,NULL,NULL)")
+	denied("INSERT INTO routegate_dispatch.confirmed_removals(operation_id) SELECT NULL::uuid WHERE false")
 	return revocations.NewService(exchange)
+}
+
+// Refusals must leave a role name available for a clean retry.
+func checkHeldExchangeProvisioningRefusesPublicGrants(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) {
+	t.Helper()
+	const role = "rg140_test_agent_exchange"
+	if _, err := f.pool.Exec(f.ctx, "GRANT UPDATE (credential_generation) ON public.agents TO PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	err := provision(role, strings.Repeat("a", 64))
+	if _, revokeErr := f.pool.Exec(f.ctx, "REVOKE UPDATE (credential_generation) ON public.agents FROM PUBLIC"); revokeErr != nil {
+		t.Fatal(revokeErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "PUBLIC privileges exceed") {
+		t.Fatal("exchange provisioning must reject a PUBLIC column grant", err)
+	}
 }

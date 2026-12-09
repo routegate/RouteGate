@@ -24,12 +24,25 @@ locks required for delivery. The login has no UPDATE grant on the locked
 tables and cannot execute the issuance or confirmation writers or insert
 recovery approvals. Ordinary Manager stays outside the protected schema.
 
+The dedicated migrator provisions this login after the protected schema has
+been installed. In the same privileged environment as the schema-install
+command, run the following from the release directory with both database
+URLs configured. Supply a previously preserved 64-character hexadecimal
+password from a restricted file. The command takes the password on stdin
+and activates SCRAM authentication only after the role and grants pass
+verification. It refuses an existing role or database-wide PUBLIC grants
+that would widen the exchange role's privileges.
+
+```sh
+./routegate-migrate --create-held-exchange-role routegate_agent_exchange < exchange-password
+```
+
 The exchange login can read relevant columns across rows and append exchange
 evidence directly. The rehearsal therefore tests separation from the trusted
 writers. The Coordinator still uses the owner pool and confirmation still
-requires independent traffic verification. Production needs supported
-provisioning of the service identities and trust anchors, an authenticated
-Agent transport, and acceptance with the deployed identities. Keep the
+requires independent traffic verification. Production needs a separate
+Coordinator identity, configured trust anchors, an authenticated Agent
+transport and acceptance with the deployed identities. Keep the
 protected schema outside the numbered migration catalog until then.
 
 ## Historical integration checkpoint — 23 November 2026
