@@ -4,10 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,9 +28,6 @@ const (
 	defaultConfigPath   = "/etc/sing-box/config.json"
 	defaultKeyPath      = "/etc/apt/keyrings/sagernet.asc"
 	defaultSourcePath   = "/etc/apt/sources.list.d/sagernet.sources"
-	signingKeyURL       = "https://sing-box.app/gpg.key"
-	maxSigningKeyBytes  = 1 << 20
-	signingKeyTimeout   = 30 * time.Second
 	commandTimeout      = 10 * time.Minute
 	verificationTimeout = 15 * time.Second
 )
@@ -39,6 +35,14 @@ const (
 // Fresh installs use the Reality-compatible release validated by bootstrap E2E.
 // Do not apply this policy to an existing installation or silently select latest.
 const freshInstallVersion = "1.14.4"
+
+// Published at https://sing-box.app/gpg.key and https://deb.sagernet.org/gpg.key.
+// Fingerprint: 2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C.
+// APT uses this key solely for the SagerNet source. Refresh it only after
+// verifying the publisher's key rotation and the repository signature.
+//
+//go:embed sagernet.asc
+var sagerNetSigningKey []byte
 
 const repositorySource = `Types: deb
 URIs: https://deb.sagernet.org/
@@ -105,9 +109,7 @@ type Installer struct {
 	keyPath           string
 	sourcePath        string
 	serviceName       string
-	downloadTimeout   time.Duration
 	run               commandRunner
-	download          downloader
 }
 
 func New() Installer {
@@ -122,9 +124,7 @@ func New() Installer {
 		keyPath:           defaultKeyPath,
 		sourcePath:        defaultSourcePath,
 		serviceName:       DefaultServiceName,
-		downloadTimeout:   signingKeyTimeout,
 		run:               runCommand,
-		download:          downloadSigningKey,
 	}
 }
 
@@ -332,6 +332,9 @@ func (i Installer) runWithTimeout(ctx context.Context, timeout time.Duration, na
 }
 
 func (i Installer) configureRepository(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sourceExists, err := validateManagedFile(i.sourcePath, []byte(repositorySource), "repository_source_conflict")
 	if err != nil {
 		return err
@@ -343,24 +346,7 @@ func (i Installer) configureRepository(ctx context.Context) error {
 		return err
 	}
 
-	timeout := i.downloadTimeout
-	if timeout <= 0 {
-		timeout = signingKeyTimeout
-	}
-	downloadCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	key, downloadErr := i.download(downloadCtx, signingKeyURL)
-	if downloadErr != nil {
-		if errors.Is(downloadErr, context.DeadlineExceeded) || errors.Is(downloadCtx.Err(), context.DeadlineExceeded) {
-			return &InstallError{Stage: "configure_repository", Code: "signing_key_download_timeout"}
-		}
-		return &InstallError{Stage: "configure_repository", Code: "signing_key_download_failed"}
-	}
-	if len(key) == 0 || len(key) > maxSigningKeyBytes {
-		return &InstallError{Stage: "configure_repository", Code: "signing_key_download_failed"}
-	}
-
-	if err := ensureManagedFile(i.keyPath, key, 0o644, "signing_key_conflict"); err != nil {
+	if err := ensureManagedFile(i.keyPath, sagerNetSigningKey, 0o644, "signing_key_conflict"); err != nil {
 		return err
 	}
 	if !sourceExists {
@@ -425,30 +411,6 @@ func writeNewAtomic(path string, data []byte, mode os.FileMode) error {
 	// A hard link publishes the fully written file without replacing an
 	// existing repository file if another process won the race.
 	return os.Link(tempPath, path)
-}
-
-func downloadSigningKey(ctx context.Context, url string) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Timeout: signingKeyTimeout}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("signing key request returned status %d", response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxSigningKeyBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) == 0 || len(data) > maxSigningKeyBytes {
-		return nil, fmt.Errorf("signing key response has an invalid size")
-	}
-	return data, nil
 }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
