@@ -32,17 +32,16 @@ func (s *Service) CheckPreparedRemovalDispatchAdmission(ctx context.Context, ope
  tx, err := s.pool.Begin(ctx)
  if err != nil { return err }
  defer tx.Rollback(ctx)
- if _, err = validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, false); err != nil { return ErrPreflight }
+ if _, err = validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u.ID, u.SessionID, nonce, false); err != nil { return ErrPreflight }
  return tx.Commit(ctx)
 }
 
 // The mandatory original order is server -> preparation -> Agent -> human
 // session and RBAC. Every mutable fact is re-read AFTER its lock wait.
 // The protected Coordinator acquires the same locks through SQL functions.
-func validatePreparedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, u auth.AuthenticatedUser, nonce string, heldLocks bool) (preparedRemovalDispatchGate, error) {
+func validatePreparedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, actorID, sessionID, nonce string, heldLocks bool) (preparedRemovalDispatchGate, error) {
  var zero preparedRemovalDispatchGate
- actorID, actorErr := authenticatedRevocationActor(ctx)
- if actorErr != nil || actorID != u.ID || !validRemovalHash(nonce) || !evidenceID.MatchString(pinned.OperationID) { return zero, ErrPreflight }
+ if !evidenceID.MatchString(actorID) || !evidenceID.MatchString(sessionID) || !validRemovalHash(nonce) || !evidenceID.MatchString(pinned.OperationID) { return zero, ErrPreflight }
  var node string
  if err := tx.QueryRow(ctx, `SELECT server_id::text FROM vpn_credential_revocations WHERE id=$1::uuid`, pinned.OperationID).Scan(&node); err != nil || node != pinned.ServerID { return zero, ErrPreflight }
  if !heldLocks {
@@ -67,7 +66,10 @@ func validatePreparedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinne
   if _, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=$1::uuid FOR UPDATE`, agent); err != nil {
    return zero, err
   }
-  if err := lockRemovalDispatchActor(ctx, tx, u); err != nil {
+  currentActor, err := authenticatedRevocationActor(ctx)
+  u, ok := auth.UserFromContext(ctx)
+  if err != nil || !ok || currentActor != actorID || u.SessionID != sessionID { return zero, ErrPreflight }
+  if err := lockRemovalDispatchSubject(ctx, tx, actorID, sessionID); err != nil {
    return zero, ErrPreflight
   }
  }
@@ -107,7 +109,7 @@ func validatePreparedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinne
  WHERE a.operation_id=$1::uuid`,pinned.OperationID).Scan(&actor,&session,
  &storedNonce,&version,&job,&authorizedGeneration,&storedHash,&storedRuntime,
  &issued,&expires,&now,&sessionExpiry); err != nil { return zero, ErrPreflight }
- if actor!=u.ID || session!=u.SessionID ||
+ if actor!=actorID || session!=sessionID ||
  subtle.ConstantTimeCompare([]byte(nonce),[]byte(storedNonce))!=1 ||
  version!=gate.VersionID || job!=gate.JobID || authorizedGeneration!=generation ||
  storedHash!=candidateHash || storedRuntime!=runtimeHash ||

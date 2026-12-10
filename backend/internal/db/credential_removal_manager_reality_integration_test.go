@@ -112,7 +112,34 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 			return provision.Run()
 		}
 	}
-	coordinator := heldRemovalCoordinator(t, heldCoordinatorLogin(t, f, provisionRole("coordinator")), authority, verifier)
+	coordinatorPool := heldCoordinatorLogin(t, f, provisionRole("coordinator"))
+	coordinator := heldRemovalCoordinator(t, coordinatorPool, authority, verifier)
+	coordinatorBinary := os.Getenv("ROUTEGATE_TEST_REMOVAL_COORDINATOR_BINARY")
+	if coordinatorBinary == "" {
+		t.Fatal("disposable Reality scenario requires the Coordinator command")
+	}
+	coordinatorDSN := *runtimeDSN
+	coordinatorCfg := coordinatorPool.Config().ConnConfig
+	coordinatorDSN.User = url.UserPassword(coordinatorCfg.User, coordinatorCfg.Password)
+	runCoordinator := func(action string, payload, receipt any) error {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(f.ctx, coordinatorBinary, "held-coordinator", action)
+		cmd.Env = []string{
+			"ROUTEGATE_HELD_COORDINATOR_DATABASE_URL=" + coordinatorDSN.String(),
+			"ROUTEGATE_HELD_COORDINATOR_AUDIENCE=" + decision.Audience,
+			"ROUTEGATE_HELD_COORDINATOR_DISPATCH_PUBLIC_KEY=" + hex.EncodeToString(private.Public().(ed25519.PublicKey)),
+			"ROUTEGATE_HELD_COORDINATOR_VERIFIER_PUBLIC_KEY=" + hex.EncodeToString(verifierPrivate.Public().(ed25519.PublicKey)),
+		}
+		cmd.Stdin = bytes.NewReader(body)
+		out, err := cmd.Output()
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(out, receipt)
+	}
 	var baseline json.RawMessage
 	var publicKey string
 	if err := f.pool.QueryRow(f.ctx, `SELECT v.rendered_config,s.reality_public_key FROM servers s
@@ -127,8 +154,10 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, message)); err != nil {
-		t.Fatal(err)
+	var receipt revocations.HeldRemovalDispatch
+	if err := runCoordinator("issue", map[string]any{"decision": decision, "signature": ed25519.Sign(private, message)}, &receipt); err != nil ||
+		receipt.JobID != decision.ApplyJobID || receipt.VersionID != decision.CandidateVersionID {
+		t.Fatal("Coordinator command did not issue the expected held job", err)
 	}
 	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), runtime)
 	mux := http.NewServeMux()
@@ -156,7 +185,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 						http.NotFound(w, r)
 						return
 					}
-					if err := approveRealityRecovery(f, coordinator, decision, private); err != nil {
+					if err := approveRealityRecovery(f, runCoordinator, decision, private); err != nil {
 						t.Errorf("failed to issue isolated recovery approval: %v", err)
 						w.WriteHeader(http.StatusInternalServerError)
 						return
@@ -259,10 +288,15 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
  JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
 		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
 	}
-	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, proof, signature, token)
+	confirm := func() (time.Time, error) {
+		var confirmedAt time.Time
+		err := runCoordinator("confirm", map[string]any{"proof": proof, "signature": signature}, &confirmedAt)
+		return confirmedAt, err
+	}
+	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, proof, signature, token, confirm)
 }
 
-func approveRealityRecovery(f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
+func approveRealityRecovery(f dispatchGateFixture, submit func(string, any, any) error, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
 	var evidence []byte
 	var now time.Time
 	if err := f.pool.QueryRow(f.ctx, `SELECT evidence,clock_timestamp()
@@ -286,8 +320,14 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	if err != nil {
 		return err
 	}
-	_, err = coordinator.IssueRemovalRecoveryApproval(f.ctx, decision, ed25519.Sign(signer, message))
-	return err
+	var receipt revocations.RemovalRecoveryApproval
+	if err := submit("approve-recovery", map[string]any{"decision": decision, "signature": ed25519.Sign(signer, message)}, &receipt); err != nil {
+		return err
+	}
+	if receipt.AttemptID != decision.AttemptID || receipt.OperationID != decision.OperationID {
+		return errors.New("Coordinator command returned the wrong recovery approval")
+	}
+	return nil
 }
 
 func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
@@ -387,7 +427,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	return proof, sign(proof, private)
 }
 
-func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, exchange agents.RemovalTransport, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string) {
+func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, exchange agents.RemovalTransport, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string, confirm func() (time.Time, error)) {
 	t.Helper()
 	var originalUUID, remainingID, stale, conflictNode string
 	var targetTokens int
@@ -466,7 +506,7 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 	for i := 0; i < 2; i++ {
 		go func() {
 			<-start
-			at, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+			at, err := confirm()
 			outcomes <- confirmation{at, err}
 		}()
 	}
@@ -476,7 +516,7 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 		t.Fatal("concurrent terminal confirmation differs", first.err, second.err)
 	}
 	confirmed := first.at
-	again, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+	again, err := confirm()
 	if err != nil || confirmed.IsZero() || !again.Equal(confirmed) {
 		t.Fatal("confirmation replay rewrote its timestamp", err)
 	}

@@ -102,10 +102,12 @@ jobs:
             "$test_dir/agent.test" -test.run '^TestCredentialRemovalManagerPreparedRealityTraffic$' -test.timeout=75s -test.v
           # Reuse the same binaries and disposable VM for live authenticated delivery.
           go build -o "$test_dir/routegate-migrate" ./cmd/routegate-migrate
+          go build -o "$test_dir/routegate-manager" ./cmd/routegate-manager
           go test -c -o "$test_dir/backend.test" ./internal/db
           (cd internal/db && sudo env ROUTEGATE_TEST_DATABASE_URL="$ROUTEGATE_TEST_DATABASE_URL" \
             ROUTEGATE_TEST_HELD_ROLE_REHEARSAL=1 ROUTEGATE_TEST_REMOVAL_SYSTEMD=1 \
             ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY="$test_dir/routegate-migrate" \
+            ROUTEGATE_TEST_REMOVAL_COORDINATOR_BINARY="$test_dir/routegate-manager" \
             ROUTEGATE_TEST_REMOVAL_AGENT_BINARY="$test_dir/agent.test" \
             ROUTEGATE_TEST_SING_BOX="$binary" \
             "$test_dir/backend.test" -test.run '^TestCredentialRemovalManagerAgentReality$' -test.timeout=120s -test.v)

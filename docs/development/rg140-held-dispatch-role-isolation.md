@@ -53,10 +53,37 @@ The exchange login can read relevant columns across rows and append exchange
 evidence directly. The Coordinator login belongs exclusively to the service
 that validates operator signatures and independently signed traffic proof.
 The SQL writers trust that service to verify the signatures. Provisioning
-requires the protected schema from the matching release build. Production
-still needs configured trust anchors, an authenticated Agent transport and
-acceptance with the deployed identities. Keep the protected schema outside
-the numbered migration catalog until then.
+requires the protected schema from the matching release build.
+
+The shipped Manager binary has a separate local command mode for the
+Coordinator. Use it from a restricted operator service account with the
+following environment variables supplied by deployment configuration.
+
+| Variable | Value |
+| --- | --- |
+| `ROUTEGATE_HELD_COORDINATOR_DATABASE_URL` | Restricted Coordinator PostgreSQL connection |
+| `ROUTEGATE_HELD_COORDINATOR_AUDIENCE` | Deployment UUID |
+| `ROUTEGATE_HELD_COORDINATOR_DISPATCH_PUBLIC_KEY` | Ed25519 operator-approval public key, 64 hex characters |
+| `ROUTEGATE_HELD_COORDINATOR_VERIFIER_PUBLIC_KEY` | Independent Ed25519 traffic-verification public key, 64 hex characters |
+
+```sh
+routegate-manager held-coordinator issue < signed-dispatch.json
+routegate-manager held-coordinator approve-recovery < signed-recovery.json
+routegate-manager held-coordinator confirm < signed-traffic-proof.json
+```
+
+Each invocation reads one bounded JSON object. Use `decision` for dispatch
+and recovery, or `proof` for confirmation, plus a base64-encoded
+`signature`. The signers retain their private keys and use the existing
+domain-separated signed payloads. The command reuses the existing receipt
+and replay checks. Issuance and recovery revalidate the signed actor's live
+Manager session and permissions under the operation locks.
+
+The disposable CI run invokes this command for issuance, recovery approval
+and independent terminal confirmation. The production Manager router still
+requires an authenticated Agent exchange and acceptance with the deployed
+identities. Keep the protected schema outside the numbered migration catalog
+until then.
 
 ## Historical integration checkpoint — 23 November 2026
 

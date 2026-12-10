@@ -78,21 +78,21 @@ func (s *Service) CheckSignedPreparedRemovalDispatchAdmission(ctx context.Contex
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, verification, signature, false); err != nil {
+	if _, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u.ID, u.SessionID, nonce, authority, verification, signature, false); err != nil {
 		return ErrPreflight
 	}
 	return tx.Commit(ctx)
 }
 
-func validateSignedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, u auth.AuthenticatedUser, nonce string, authority RemovalDispatchAuthority, verification RemovalVerificationAuthority, signature []byte, heldLocks bool) (preparedRemovalDispatchGate, error) {
-	gate, err := validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, heldLocks)
+func validateSignedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, actorID, sessionID, nonce string, authority RemovalDispatchAuthority, verification RemovalVerificationAuthority, signature []byte, heldLocks bool) (preparedRemovalDispatchGate, error) {
+	gate, err := validatePreparedRemovalDispatchLocked(ctx, tx, pinned, actorID, sessionID, nonce, heldLocks)
 	if err != nil {
 		return preparedRemovalDispatchGate{}, err
 	}
 	decision := RemovalDispatchDecision{
 		Audience: authority.audience, TrafficVerifierKeyHash: verification.KeyHash(), OperationID: gate.OperationID, AccountID: pinned.AccountID,
 		ServerID: gate.ServerID, AgentID: gate.AgentID, AgentGeneration: gate.Generation,
-		ActorID: u.ID, SessionID: u.SessionID, ApprovalNonce: nonce,
+		ActorID: actorID, SessionID: sessionID, ApprovalNonce: nonce,
 		BaselineVersionID: pinned.BaselineVersionID, BaselineHash: pinned.BaselineHash,
 		BaselineRuntimeHash: pinned.BaselineRuntimeHash, CandidateVersionID: gate.VersionID,
 		ApplyJobID: gate.JobID, CandidateHash: gate.CandidateHash, CandidateRuntimeHash: gate.RuntimeHash,

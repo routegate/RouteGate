@@ -45,6 +45,12 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, "../../migrations"); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckHeldCoordinatorLogin(f.ctx, f.pool); err == nil {
+		t.Fatal("database owner passed Coordinator role admission")
+	}
+	if err := CheckHeldCoordinatorLogin(f.ctx, runtime); err == nil {
+		t.Fatal("ordinary Manager passed Coordinator role admission")
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -71,10 +77,22 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	signature := ed25519.Sign(private, data)
 	badSignature := bytes.Clone(signature)
 	badSignature[0] ^= 1
-	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, badSignature); !errors.Is(err, revocations.ErrPreflight) {
+	// A separate Coordinator invocation carries only the signed decision.
+	submissionCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := coordinator.SubmitHeldRemovalDispatch(submissionCtx, decision, badSignature); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("restricted Coordinator accepted an invalid dispatch signature", err)
 	}
-	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, signature); err != nil {
+	wrongSession := decision
+	wrongSession.SessionID = decision.OperationID
+	wrongMessage, err := wrongSession.SigningBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.SubmitHeldRemovalDispatch(submissionCtx, wrongSession, ed25519.Sign(private, wrongMessage)); !errors.Is(err, revocations.ErrPreflight) {
+		t.Fatal("Coordinator accepted a valid signature for a different session", err)
+	}
+	if _, err := coordinator.SubmitHeldRemovalDispatch(submissionCtx, decision, signature); err != nil {
 		t.Fatal(err)
 	}
 	unrelatedToken, err := agents.GenerateAgentToken()
@@ -236,6 +254,9 @@ func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(rol
 func heldCoordinatorLogin(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *pgxpool.Pool {
 	t.Helper()
 	pool := heldTestLogin(t, f, "rg140_test_held_coordinator", provision)
+	if err := CheckHeldCoordinatorLogin(f.ctx, pool); err != nil {
+		t.Fatal("restricted Coordinator login refused", err)
+	}
 	for _, query := range []string{
 		"UPDATE public.vpn_accounts SET status='revoked' WHERE false",
 		"UPDATE public.vpn_subscription_tokens SET status='revoked' WHERE false",

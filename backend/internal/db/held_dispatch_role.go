@@ -117,3 +117,38 @@ func provisionHeldLogin(ctx context.Context, admin *pgxpool.Pool, runtimeUser, m
 	}
 	return tx.Commit(ctx)
 }
+
+// CheckHeldCoordinatorLogin refuses owner, runtime and exchange logins before
+// the independent Coordinator uses its database credentials.
+func CheckHeldCoordinatorLogin(ctx context.Context, pool runtimeAdmissionQuerier) error {
+	if err := CheckExternalMigrationRuntimeRole(ctx, pool); err != nil {
+		return err
+	}
+	var allowed bool
+	err := pool.QueryRow(ctx, `SELECT
+		has_schema_privilege(session_user,'routegate_dispatch','USAGE')
+		AND NOT has_schema_privilege(session_user,'routegate_dispatch','CREATE')
+		AND NOT EXISTS (SELECT 1 FROM pg_roles r
+			WHERE r.rolname<>session_user AND pg_has_role(session_user,r.oid,'MEMBER'))
+		AND has_function_privilege(session_user,'routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea)','EXECUTE')
+		AND has_function_privilege(session_user,'routegate_dispatch.confirm_held_removal(uuid,jsonb,bytea,bytea)','EXECUTE')
+		AND has_column_privilege(session_user,'routegate_dispatch.removal_recovery_approvals','decision','INSERT')
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+			WHERE n.nspname IN ('public','routegate_dispatch') AND CASE
+				WHEN c.relkind IN ('r','p','v','m','f') THEN
+					has_table_privilege(session_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+					OR has_any_column_privilege(session_user,c.oid,'UPDATE,REFERENCES')
+					OR ((n.nspname,c.relname)<>('routegate_dispatch','removal_recovery_approvals')
+						AND has_any_column_privilege(session_user,c.oid,'INSERT'))
+				WHEN c.relkind='S' THEN has_sequence_privilege(session_user,c.oid,'USAGE,UPDATE')
+				ELSE false END
+		)`).Scan(&allowed)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return fmt.Errorf("invalid held removal Coordinator privileges")
+	}
+	return nil
+}
