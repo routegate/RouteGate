@@ -32,6 +32,9 @@ BEGIN
 END; $$;
 DROP FUNCTION public.routegate_matches_held_removal(text,uuid,uuid,jsonb);
 DROP FUNCTION routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea);
+DROP FUNCTION routegate_dispatch.lock_held_server(uuid);
+DROP FUNCTION routegate_dispatch.lock_held_preparation(uuid,uuid,uuid);
+DROP FUNCTION routegate_dispatch.lock_held_subject(uuid,uuid);
 DROP TABLE routegate_dispatch.held_removals;
 DROP FUNCTION routegate_dispatch.reject_receipt_mutation();
 DROP SCHEMA routegate_dispatch;

@@ -39,7 +39,7 @@ func (s *Service) StagePreparedCredentialRemoval(ctx context.Context, operationI
  if err != nil { return zero, err }
  defer tx.Rollback(ctx)
 
- gate, err := validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, approvalNonce)
+ gate, err := validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, approvalNonce, false)
  if err != nil { return zero, ErrPreflight }
  // SQL independently checks every pinned identity, fresh Agent state and
  // live human approval. First writer wins; an idempotent retry cannot rebind.

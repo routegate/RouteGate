@@ -40,9 +40,8 @@ func (c *HeldRemovalCoordinator) IssueHeldRemovalDispatch(ctx context.Context, o
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
-	var next int
-	if err := tx.QueryRow(ctx, `SELECT next_config_version FROM servers WHERE id=$1::uuid FOR UPDATE`,
-		pinned.ServerID).Scan(&next); err != nil {
+	node, next, err := lockHeldRemovalServer(ctx, tx, operationID)
+	if err != nil || node != pinned.ServerID {
 		return zero, ErrPreflight
 	}
 	digest := sha256.Sum256(signature)
@@ -61,7 +60,7 @@ func (c *HeldRemovalCoordinator) IssueHeldRemovalDispatch(ctx context.Context, o
 			subtle.ConstantTimeCompare(savedVerificationKey, verification.key) != 1 ||
 			subtle.ConstantTimeCompare([]byte(savedNonce), []byte(nonce)) != 1 ||
 			subtle.ConstantTimeCompare(savedDigest, digest[:]) != 1 ||
-			lockRemovalDispatchActor(ctx, tx, u) != nil {
+			lockHeldRemovalSubject(ctx, tx, u.ID, u.SessionID) != nil {
 			return zero, ErrPreflight
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -72,7 +71,13 @@ func (c *HeldRemovalCoordinator) IssueHeldRemovalDispatch(ctx context.Context, o
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return zero, ErrPreflight
 	}
-	gate, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, verification, signature)
+	if err := lockHeldRemovalPreparation(ctx, tx, operationID, node, pinned.AgentID); err != nil {
+		return zero, ErrPreflight
+	}
+	if err := lockHeldRemovalSubject(ctx, tx, u.ID, u.SessionID); err != nil {
+		return zero, ErrPreflight
+	}
+	gate, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, verification, signature, true)
 	if err != nil {
 		return zero, ErrPreflight
 	}

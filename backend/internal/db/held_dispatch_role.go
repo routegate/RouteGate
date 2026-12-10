@@ -14,14 +14,27 @@ import (
 //go:embed testdata/held_dispatch/exchange-role.sql
 var heldExchangeGrants string
 
+//go:embed testdata/held_dispatch/coordinator-role.sql
+var heldCoordinatorGrants string
+
+// ProvisionHeldCoordinatorLogin grants the trusted signature-checking service
+// its protected operations without ownership or direct runtime table writes.
+func ProvisionHeldCoordinatorLogin(ctx context.Context, admin *pgxpool.Pool, runtimeUser, migrationsDir, name, password string) error {
+	return provisionHeldLogin(ctx, admin, runtimeUser, migrationsDir, name, password, heldCoordinatorGrants)
+}
+
 // ProvisionHeldExchangeLogin creates a new login for the held Agent exchange.
 // The administrative login is distinct from the ordinary database owner.
 func ProvisionHeldExchangeLogin(ctx context.Context, admin *pgxpool.Pool, runtimeUser, migrationsDir, name, password string) error {
+	return provisionHeldLogin(ctx, admin, runtimeUser, migrationsDir, name, password, heldExchangeGrants)
+}
+
+func provisionHeldLogin(ctx context.Context, admin *pgxpool.Pool, runtimeUser, migrationsDir, name, password, grants string) error {
 	if !runtimeRoleName.MatchString(name) || strings.HasPrefix(name, "pg_") {
-		return fmt.Errorf("invalid held exchange role name")
+		return fmt.Errorf("invalid protected revocation role name")
 	}
 	if !provisionedRolePassword.MatchString(password) {
-		return fmt.Errorf("held exchange password must be 32 random bytes encoded as lowercase hex")
+		return fmt.Errorf("protected revocation password must be 32 random bytes encoded as lowercase hex")
 	}
 	if name == runtimeUser {
 		return ErrUnseparatedMigrationCredentials
@@ -53,7 +66,7 @@ func ProvisionHeldExchangeLogin(ctx context.Context, admin *pgxpool.Pool, runtim
 		return err
 	}
 	if !authorized {
-		return fmt.Errorf("held exchange provisioning requires a PostgreSQL administrator, the owner-installed protected schema and a separate Manager login")
+		return fmt.Errorf("protected revocation provisioning requires a PostgreSQL administrator, the owner-installed protected schema and a separate Manager login")
 	}
 	var runtimeAccess bool
 	if err := tx.QueryRow(ctx, heldDispatchNamespaceAccess, runtimeUser).Scan(&runtimeAccess); err != nil {
@@ -64,7 +77,7 @@ func ProvisionHeldExchangeLogin(ctx context.Context, admin *pgxpool.Pool, runtim
 	}
 	ident := pgx.Identifier{name}.Sanitize()
 	if _, err := tx.Exec(ctx, "CREATE ROLE "+ident+" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"); err != nil {
-		return fmt.Errorf("create new held exchange role: %w", err)
+		return fmt.Errorf("create new protected revocation role: %w", err)
 	}
 	// A fresh role has no memberships. Refuse inherited PUBLIC grants that
 	// would already give it access before applying the column allowlist.
@@ -81,18 +94,20 @@ func ProvisionHeldExchangeLogin(ctx context.Context, admin *pgxpool.Pool, runtim
 				WHEN c.relkind='S' THEN has_sequence_privilege($1,c.oid,'USAGE,SELECT,UPDATE')
 				ELSE false END
 		)
-		OR has_function_privilege($1,'routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea)','EXECUTE')
-		OR has_function_privilege($1,'routegate_dispatch.confirm_held_removal(uuid,jsonb,bytea,bytea)','EXECUTE')`, name).Scan(&unsafe); err != nil {
+		OR EXISTS (
+			SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+			WHERE n.nspname='routegate_dispatch' AND p.prosecdef AND has_function_privilege($1,p.oid,'EXECUTE')
+		)`, name).Scan(&unsafe); err != nil {
 		return err
 	}
 	if unsafe {
-		return fmt.Errorf("PUBLIC privileges exceed the held exchange role policy")
+		return fmt.Errorf("PUBLIC privileges exceed the protected revocation role policy")
 	}
 	if _, err := tx.Exec(ctx, "GRANT CONNECT ON DATABASE "+pgx.Identifier{database}.Sanitize()+" TO "+ident); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, strings.ReplaceAll(heldExchangeGrants, "{{role}}", ident)); err != nil {
-		return fmt.Errorf("grant held exchange privileges: %w", err)
+	if _, err := tx.Exec(ctx, strings.ReplaceAll(grants, "{{role}}", ident)); err != nil {
+		return fmt.Errorf("grant protected revocation privileges: %w", err)
 	}
 	if _, err := tx.Exec(ctx, "ALTER ROLE "+ident+" SET search_path = pg_catalog, public, pg_temp"); err != nil {
 		return err

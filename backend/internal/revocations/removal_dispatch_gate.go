@@ -32,30 +32,45 @@ func (s *Service) CheckPreparedRemovalDispatchAdmission(ctx context.Context, ope
  tx, err := s.pool.Begin(ctx)
  if err != nil { return err }
  defer tx.Rollback(ctx)
- if _, err = validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, nonce); err != nil { return ErrPreflight }
+ if _, err = validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, false); err != nil { return ErrPreflight }
  return tx.Commit(ctx)
 }
 
 // The mandatory original order is server -> preparation -> Agent -> human
 // session and RBAC. Every mutable fact is re-read AFTER its lock wait.
-func validatePreparedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, u auth.AuthenticatedUser, nonce string) (preparedRemovalDispatchGate, error) {
+// The protected Coordinator acquires the same locks through SQL functions.
+func validatePreparedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, u auth.AuthenticatedUser, nonce string, heldLocks bool) (preparedRemovalDispatchGate, error) {
  var zero preparedRemovalDispatchGate
  actorID, actorErr := authenticatedRevocationActor(ctx)
  if actorErr != nil || actorID != u.ID || !validRemovalHash(nonce) || !evidenceID.MatchString(pinned.OperationID) { return zero, ErrPreflight }
  var node string
  if err := tx.QueryRow(ctx, `SELECT server_id::text FROM vpn_credential_revocations WHERE id=$1::uuid`, pinned.OperationID).Scan(&node); err != nil || node != pinned.ServerID { return zero, ErrPreflight }
- if _, err := tx.Exec(ctx, `SELECT id FROM servers WHERE id=$1::uuid FOR UPDATE`, node); err != nil { return zero, err }
+ if !heldLocks {
+  if _, err := tx.Exec(ctx, `SELECT id FROM servers WHERE id=$1::uuid FOR UPDATE`, node); err != nil {
+   return zero, err
+  }
+ }
  var state,agent,baselineID,baselineHash,candidateHash,runtimeHash,accountStatus string
  var generation int64
- if err := tx.QueryRow(ctx, `SELECT state,agent_id::text,agent_credential_generation,
+ query := `SELECT state,agent_id::text,agent_credential_generation,
  baseline_version_id::text,baseline_hash,candidate_hash,candidate_runtime_hash,account_status
- FROM vpn_credential_revocations WHERE id=$1::uuid FOR UPDATE`,pinned.OperationID).Scan(
+ FROM vpn_credential_revocations WHERE id=$1::uuid`
+ if !heldLocks {
+  query += " FOR UPDATE"
+ }
+ if err := tx.QueryRow(ctx, query, pinned.OperationID).Scan(
  &state,&agent,&generation,&baselineID,&baselineHash,&candidateHash,&runtimeHash,&accountStatus); err != nil ||
  state!="prepared" || agent!=pinned.AgentID || generation!=pinned.AgentGeneration ||
  baselineID!=pinned.BaselineVersionID || baselineHash!=pinned.BaselineHash ||
  candidateHash!=pinned.CandidateHash || runtimeHash!=pinned.CandidateRuntimeHash { return zero, ErrPreflight }
- if _, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=$1::uuid FOR UPDATE`, agent); err != nil { return zero, err }
- if err := lockRemovalDispatchActor(ctx, tx, u); err != nil { return zero, ErrPreflight }
+ if !heldLocks {
+  if _, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=$1::uuid FOR UPDATE`, agent); err != nil {
+   return zero, err
+  }
+  if err := lockRemovalDispatchActor(ctx, tx, u); err != nil {
+   return zero, ErrPreflight
+  }
+ }
  var fresh bool
  if err := tx.QueryRow(ctx, `SELECT EXISTS(
  SELECT 1 FROM servers s

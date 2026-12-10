@@ -78,14 +78,14 @@ func (s *Service) CheckSignedPreparedRemovalDispatchAdmission(ctx context.Contex
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, verification, signature); err != nil {
+	if _, err := validateSignedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, authority, verification, signature, false); err != nil {
 		return ErrPreflight
 	}
 	return tx.Commit(ctx)
 }
 
-func validateSignedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, u auth.AuthenticatedUser, nonce string, authority RemovalDispatchAuthority, verification RemovalVerificationAuthority, signature []byte) (preparedRemovalDispatchGate, error) {
-	gate, err := validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, nonce)
+func validateSignedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned PreparedRemovalIntegrity, u auth.AuthenticatedUser, nonce string, authority RemovalDispatchAuthority, verification RemovalVerificationAuthority, signature []byte, heldLocks bool) (preparedRemovalDispatchGate, error) {
+	gate, err := validatePreparedRemovalDispatchLocked(ctx, tx, pinned, u, nonce, heldLocks)
 	if err != nil {
 		return preparedRemovalDispatchGate{}, err
 	}

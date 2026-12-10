@@ -79,21 +79,17 @@ func (c *HeldRemovalCoordinator) IssueRemovalRecoveryApproval(ctx context.Contex
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
-	var locked string
-	if err := tx.QueryRow(ctx, `SELECT s.id::text FROM servers s
-JOIN vpn_credential_revocations r ON r.server_id=s.id
-WHERE r.id=$1::uuid AND s.id=$2::uuid FOR UPDATE OF s`, d.OperationID, d.ServerID).Scan(&locked); err != nil {
+	node, _, err := lockHeldRemovalServer(ctx, tx, d.OperationID)
+	if err != nil || node != d.ServerID {
 		return zero, ErrPreflight
 	}
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM vpn_credential_revocations WHERE id=$1::uuid FOR UPDATE`,
-		d.OperationID).Scan(&locked); err != nil {
+	if err := lockHeldRemovalPreparation(ctx, tx, d.OperationID, node, d.AgentID); err != nil {
 		return zero, ErrPreflight
 	}
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM agents WHERE id=$1::uuid AND server_id=$2::uuid FOR UPDATE`,
-		d.AgentID, d.ServerID).Scan(&locked); err != nil {
+	if actor, err := authenticatedRevocationActor(ctx); err != nil || actor != u.ID {
 		return zero, ErrPreflight
 	}
-	if err := lockRemovalDispatchActor(ctx, tx, u); err != nil {
+	if err := lockHeldRemovalSubject(ctx, tx, u.ID, u.SessionID); err != nil {
 		return zero, ErrPreflight
 	}
 	pinned, err := inspectPreparedRemovalIntegrity(ctx, tx, d.OperationID)

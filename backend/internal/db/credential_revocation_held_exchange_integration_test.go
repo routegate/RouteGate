@@ -41,7 +41,6 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	f, authority, decision, private := signedRemovalFixtureWithToken(t, agents.HashToken(token))
 	verifier, _ := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
-	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
 	runtime, runtimeUser := heldIssuanceRuntime(t, f)
 	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, "../../migrations"); err != nil {
 		t.Fatal(err)
@@ -53,6 +52,9 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 			t.Error(err)
 		}
 	})
+	coordinator := heldRemovalCoordinator(t, heldCoordinatorLogin(t, f, func(role, password string) error {
+		return ProvisionHeldCoordinatorLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
+	}), authority, verifier)
 	provision := func(role, password string) error {
 		return ProvisionHeldExchangeLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
 	}
@@ -66,7 +68,13 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, data)); err != nil {
+	signature := ed25519.Sign(private, data)
+	badSignature := bytes.Clone(signature)
+	badSignature[0] ^= 1
+	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, badSignature); !errors.Is(err, revocations.ErrPreflight) {
+		t.Fatal("restricted Coordinator accepted an invalid dispatch signature", err)
+	}
+	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, signature); err != nil {
 		t.Fatal(err)
 	}
 	unrelatedToken, err := agents.GenerateAgentToken()
@@ -199,43 +207,9 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 	}
 }
 
-// This login is limited to the existing Agent exchange transactions in the
-// disposable rehearsal. The Coordinator keeps a separate owner connection.
 func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *revocations.Service {
 	t.Helper()
-	const role = "rg140_test_agent_exchange"
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		t.Fatal(err)
-	}
-	password := hex.EncodeToString(raw[:])
-	if err := provision(role, password); err != nil {
-		t.Fatal("create disposable exchange login", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := f.pool.Exec(ctx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := provision(role, strings.Repeat("b", 64)); err == nil {
-		t.Fatal("provisioning adopted an existing exchange login")
-	}
-	cfg, err := pgxpool.ParseConfig(os.Getenv("ROUTEGATE_TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.ConnConfig.User = role
-	cfg.ConnConfig.Password = password
-	exchange, err := pgxpool.NewWithConfig(f.ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(exchange.Close)
-	if err := exchange.Ping(f.ctx); err != nil {
-		t.Fatal("original exchange credentials failed after the duplicate provisioning attempt", err)
-	}
+	exchange := heldTestLogin(t, f, "rg140_test_agent_exchange", provision)
 	denied := func(query string) {
 		t.Helper()
 		_, err := exchange.Exec(f.ctx, query)
@@ -257,6 +231,66 @@ func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(rol
 	denied("SELECT routegate_dispatch.confirm_held_removal(NULL,NULL,NULL,NULL)")
 	denied("INSERT INTO routegate_dispatch.confirmed_removals(operation_id) SELECT NULL::uuid WHERE false")
 	return revocations.NewService(exchange)
+}
+
+func heldCoordinatorLogin(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *pgxpool.Pool {
+	t.Helper()
+	pool := heldTestLogin(t, f, "rg140_test_held_coordinator", provision)
+	for _, query := range []string{
+		"UPDATE public.vpn_accounts SET status='revoked' WHERE false",
+		"UPDATE public.vpn_subscription_tokens SET status='revoked' WHERE false",
+		"UPDATE public.servers SET active_config_version_id=NULL WHERE false",
+		"UPDATE public.auth_sessions SET revoked_at=NULL WHERE false",
+		"SELECT token_hash FROM public.auth_sessions LIMIT 0",
+		"SELECT token_hash FROM public.agents LIMIT 0",
+		"INSERT INTO routegate_dispatch.held_removals(operation_id) SELECT NULL::uuid WHERE false",
+		"INSERT INTO routegate_dispatch.confirmed_removals(operation_id) SELECT NULL::uuid WHERE false",
+		"INSERT INTO routegate_dispatch.removal_results(operation_id) SELECT NULL::uuid WHERE false",
+	} {
+		_, err := pool.Exec(f.ctx, query)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("Coordinator login must be denied %s, got %v", query, err)
+		}
+	}
+	return pool
+}
+
+func heldTestLogin(t *testing.T, f dispatchGateFixture, role string, provision func(role, password string) error) *pgxpool.Pool {
+	t.Helper()
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatal(err)
+	}
+	password := hex.EncodeToString(raw[:])
+	if err := provision(role, password); err != nil {
+		t.Fatal("create disposable login", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := f.pool.Exec(ctx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := provision(role, strings.Repeat("b", 64)); err == nil {
+		t.Fatal("provisioning adopted an existing login login")
+	}
+	cfg, err := pgxpool.ParseConfig(os.Getenv("ROUTEGATE_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.User = role
+	cfg.ConnConfig.Password = password
+	login, err := pgxpool.NewWithConfig(f.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := login.Ping(f.ctx); err != nil {
+		t.Fatal("original login credentials failed after the duplicate provisioning attempt", err)
+	}
+	return login
 }
 
 // Refusals must leave a role name available for a clean retry.

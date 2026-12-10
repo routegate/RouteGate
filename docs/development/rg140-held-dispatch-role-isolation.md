@@ -2,7 +2,7 @@
 
 Status: **security prerequisite / NO-GO for executable dispatch**, November 2026.
 
-## Deployment boundary at the 5 December 2026 checkpoint
+## Deployment boundary at the 10 December 2026 checkpoint
 
 The dedicated migrator installs the protected schema atomically after checking
 the canonical migration catalog through both database connections. The
@@ -12,10 +12,14 @@ independent dispatch and traffic-verification keys, and an explicitly
 mounted Agent exchange. See [CI on `4baf00e8`](https://github.com/routegate/RouteGate/actions/runs/47458934125).
 
 Production activation is still blocked. The production Manager router omits
-the held exchange. The rehearsal uses the database owner pool on the trusted
-side. The issuance function relies on its caller to verify the signature
-before invoking the SQL writer. Granting ordinary Manager or an Agent-facing
-exchange login access to that writer would cross the approval boundary.
+the held exchange. In the disposable rehearsal the Coordinator uses its own
+login to issue a held operation, approve recovery observation and confirm
+retirement. The login can read the configuration needed to recheck the
+candidate. It can append recovery approvals and invoke the protected issue
+and confirmation functions. The write functions stamp the originating
+database session and transaction into their immutable receipts. Direct
+writes to runtime tables, issue and confirmation receipts, and Agent results
+are denied.
 
 The disposable HTTP and Reality rehearsals give the Agent exchange a separate
 login. It can read the columns needed for exchange and append claims, results
@@ -24,14 +28,14 @@ locks required for delivery. The login has no UPDATE grant on the locked
 tables and cannot execute the issuance or confirmation writers or insert
 recovery approvals. Ordinary Manager stays outside the protected schema.
 
-The dedicated migrator provisions this login after the protected schema has
+The dedicated migrator provisions both logins after the protected schema has
 been installed by the database owner. Run the role command as the PostgreSQL
 administrator, following the same separation as Manager runtime role
 provisioning. Supply the existing Manager role name and a previously
 preserved 64-character hexadecimal password from a restricted file.
 The command reads the password on stdin and activates SCRAM authentication
 after applying the grants. It refuses an existing role or PUBLIC grants
-that would widen the exchange role's privileges.
+that would widen either role's privileges.
 
 ```sh
 cd /opt/routegate-manager
@@ -39,15 +43,20 @@ runuser -u postgres -- env -i PATH=/usr/bin:/bin \
   'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
   /usr/local/bin/routegate-migrate --create-held-exchange-role routegate_agent_exchange \
   --held-exchange-manager-role routegate_runtime < exchange-password
+runuser -u postgres -- env -i PATH=/usr/bin:/bin \
+  'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
+  /usr/local/bin/routegate-migrate --create-held-coordinator-role routegate_held_coordinator \
+  --held-coordinator-manager-role routegate_runtime < coordinator-password
 ```
 
 The exchange login can read relevant columns across rows and append exchange
-evidence directly. The rehearsal therefore tests separation from the trusted
-writers. The Coordinator still uses the owner pool and confirmation still
-requires independent traffic verification. Production needs a separate
-Coordinator identity, configured trust anchors, an authenticated Agent
-transport and acceptance with the deployed identities. Keep the
-protected schema outside the numbered migration catalog until then.
+evidence directly. The Coordinator login belongs exclusively to the service
+that validates operator signatures and independently signed traffic proof.
+The SQL writers trust that service to verify the signatures. Provisioning
+requires the protected schema from the matching release build. Production
+still needs configured trust anchors, an authenticated Agent transport and
+acceptance with the deployed identities. Keep the protected schema outside
+the numbered migration catalog until then.
 
 ## Historical integration checkpoint — 23 November 2026
 

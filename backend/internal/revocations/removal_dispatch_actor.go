@@ -40,7 +40,7 @@ func lockHeldRemovalSubject(ctx context.Context, tx pgx.Tx, id, session string) 
 		return ErrPreflight
 	}
 	var locked bool
-	if err := tx.QueryRow(ctx, `SELECT routegate_dispatch.lock_exchange_subject($1::uuid,$2::uuid)`,
+	if err := tx.QueryRow(ctx, `SELECT routegate_dispatch.lock_held_subject($1::uuid,$2::uuid)`,
 		id, session).Scan(&locked); err != nil || !locked {
 		return ErrPreflight
 	}

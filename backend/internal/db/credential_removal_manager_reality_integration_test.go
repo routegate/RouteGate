@@ -61,7 +61,6 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
 	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
-	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
 	var database string
 	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
 		t.Fatal("requires disposable routegate_ci", err)
@@ -104,6 +103,16 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err := CheckHeldDispatchRuntimeIsolation(f.ctx, runtime); err != nil {
 		t.Fatal(err)
 	}
+	provisionRole := func(kind string) func(string, string) error {
+		return func(role, password string) error {
+			provision := exec.CommandContext(f.ctx, migrator, "--create-held-"+kind+"-role", role, "--held-"+kind+"-manager-role", runtimeUser)
+			provision.Dir = install.Dir
+			provision.Env = append(os.Environ(), "ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN)
+			provision.Stdin = strings.NewReader(password + "\n")
+			return provision.Run()
+		}
+	}
+	coordinator := heldRemovalCoordinator(t, heldCoordinatorLogin(t, f, provisionRole("coordinator")), authority, verifier)
 	var baseline json.RawMessage
 	var publicKey string
 	if err := f.pool.QueryRow(f.ctx, `SELECT v.rendered_config,s.reality_public_key FROM servers s
@@ -123,13 +132,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), runtime)
 	mux := http.NewServeMux()
-	exchange := heldExchangeService(t, f, func(role, password string) error {
-		provision := exec.CommandContext(f.ctx, migrator, "--create-held-exchange-role", role, "--held-exchange-manager-role", runtimeUser)
-		provision.Dir = install.Dir
-		provision.Env = append(os.Environ(), "ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN)
-		provision.Stdin = strings.NewReader(password + "\n")
-		return provision.Run()
-	})
+	exchange := heldExchangeService(t, f, provisionRole("exchange"))
 	manager.MountHeldRemoval(mux, exchange)
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)

@@ -34,17 +34,4 @@ BEGIN
  RETURN agent_id;
 END; $$;
 
--- Keep permission and session changes serialized with the delivery decision.
--- The caller checks the locked subject with the same predicate as issuance.
-CREATE FUNCTION routegate_dispatch.lock_exchange_subject(actor_id uuid, session_id uuid)
-RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
- LOCK TABLE public.user_roles,public.roles,public.role_permissions,public.permissions IN SHARE MODE;
- PERFORM u.id FROM public.users u JOIN public.auth_sessions s ON s.user_id=u.id
- WHERE u.id=actor_id AND s.id=session_id FOR SHARE OF u,s;
- RETURN FOUND;
-END; $$;
-
-REVOKE ALL ON FUNCTION routegate_dispatch.lock_exchange_agent(text),
- routegate_dispatch.lock_exchange_subject(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION routegate_dispatch.lock_exchange_agent(text) FROM PUBLIC;

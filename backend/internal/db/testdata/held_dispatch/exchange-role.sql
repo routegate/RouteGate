@@ -1,6 +1,6 @@
 GRANT USAGE ON SCHEMA public, routegate_dispatch TO {{role}};
 GRANT EXECUTE ON FUNCTION routegate_dispatch.lock_exchange_agent(text),
- routegate_dispatch.lock_exchange_subject(uuid,uuid) TO {{role}};
+ routegate_dispatch.lock_held_subject(uuid,uuid) TO {{role}};
 GRANT SELECT (id, server_id, status, credential_generation, last_authenticated_heartbeat_generation,
  last_authenticated_heartbeat_at, capabilities) ON public.agents TO {{role}};
 GRANT SELECT (id, vless_port, status, active_config_version_id) ON public.servers TO {{role}};
