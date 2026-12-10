@@ -11,9 +11,9 @@ disposable PostgreSQL/systemd rehearsal uses the existing Coordinator,
 independent dispatch and traffic-verification keys, and an explicitly
 mounted Agent exchange. See [CI on `4baf00e8`](https://github.com/routegate/RouteGate/actions/runs/47458934125).
 
-Production activation is still blocked. The production Manager router omits
-the held exchange. In the disposable rehearsal the Coordinator uses its own
-login to issue a held operation, approve recovery observation and confirm
+Production activation requires deployment acceptance. In the disposable
+rehearsal the Coordinator uses its own login to issue a held operation,
+approve recovery observation and confirm
 retirement. The login can read the configuration needed to recheck the
 candidate. It can append recovery approvals and invoke the protected issue
 and confirmation functions. The write functions stamp the originating
@@ -80,10 +80,27 @@ and replay checks. Issuance and recovery revalidate the signed actor's live
 Manager session and permissions under the operation locks.
 
 The disposable CI run invokes this command for issuance, recovery approval
-and independent terminal confirmation. The production Manager router still
-requires an authenticated Agent exchange and acceptance with the deployed
-identities. Keep the protected schema outside the numbered migration catalog
-until then.
+and independent terminal confirmation. For a protected deployment,
+`ROUTEGATE_HELD_EXCHANGE_DATABASE_URL` enables the Agent routes on Manager.
+Use the restricted exchange login on the same PostgreSQL endpoint as the
+ordinary runtime login. Manager requires external migrations, a loopback
+HTTP listener and an HTTPS public URL. It verifies the exchange credentials
+before starting the HTTP listener. Leave the variable unset for the default
+deployment.
+
+The TLS-terminating proxy must replace `X-Forwarded-Proto` with the incoming
+scheme on its loopback connection, as the shipped nginx template does.
+Manager advertises credential removal on the HTTPS heartbeat and requires
+HTTPS for claims, results and recovery. An Agent with both
+`experimental_runtime_mutation_fencing` and
+`experimental_credential_removal` uses the configured HTTPS Manager URL
+without following redirects. Recovery also requires the existing pinned
+audience, approval public key and Agent generation.
+
+The disposable acceptance uses the shipped Manager process behind an HTTPS
+reverse proxy. Production still requires acceptance with the deployed
+identities, keys and proxy. Keep the protected schema outside the numbered
+migration catalog until then.
 
 ## Historical integration checkpoint — 23 November 2026
 

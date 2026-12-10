@@ -110,9 +110,17 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 		t.Fatal("ordinary Manager role must be denied access to the held exchange", err)
 	}
 	const removalPath = "/api/v1/agent/credential-removals/"
+	insecure := httptest.NewRequest(http.MethodPost, removalPath+"claim", nil)
+	insecure.Header.Set("Authorization", "Bearer "+token)
+	insecure.Header.Set("X-Forwarded-Proto", "https")
+	deniedHTTP := httptest.NewRecorder()
+	mux.ServeHTTP(deniedHTTP, insecure)
+	if deniedHTTP.Code != http.StatusForbidden {
+		t.Fatal("exchange accepted a forwarded HTTPS header from a non-loopback peer")
+	}
 	serve := func(path, bearer string, body []byte, want int) []byte {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "https://routegate.invalid"+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+bearer)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
@@ -228,6 +236,9 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *revocations.Service {
 	t.Helper()
 	exchange := heldTestLogin(t, f, "rg140_test_agent_exchange", provision)
+	if err := CheckHeldExchangeLogin(f.ctx, exchange); err != nil {
+		t.Fatal("restricted Agent exchange login refused", err)
+	}
 	denied := func(query string) {
 		t.Helper()
 		_, err := exchange.Exec(f.ctx, query)

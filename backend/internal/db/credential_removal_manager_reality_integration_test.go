@@ -6,15 +6,17 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -159,16 +161,28 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		receipt.JobID != decision.ApplyJobID || receipt.VersionID != decision.CandidateVersionID {
 		t.Fatal("Coordinator command did not issue the expected held job", err)
 	}
-	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), runtime)
-	mux := http.NewServeMux()
-	exchange := heldExchangeService(t, f, provisionRole("exchange"))
-	manager.MountHeldRemoval(mux, exchange)
-	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
-	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
+	exchangePool := heldTestLogin(t, f, "rg140_test_agent_exchange", provisionRole("exchange"))
+	exchange := revocations.NewService(exchangePool)
+	exchangeDSN := *runtimeDSN
+	exchangeConfig := exchangePool.Config().ConnConfig
+	exchangeDSN.User = url.UserPassword(exchangeConfig.User, exchangeConfig.Password)
+	managerListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	managerAddr := managerListener.Addr().String()
+	_ = managerListener.Close()
+	managerURL := &url.URL{Scheme: "http", Host: managerAddr}
+	proxy := httputil.NewSingleHostReverseProxy(managerURL)
+	direct := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		direct(r)
+		r.Header.Set("X-Forwarded-Proto", "https")
+	}
 	expectRecovery := fault == "restart_failure"
 	var heartbeats, polls, claims, results, approvals, observations atomic.Int32
 	var faultInjected atomic.Bool
-	httpManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpManager := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/agent/heartbeat":
 			heartbeats.Add(1)
@@ -199,7 +213,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 					if fault == "after_result_commit" {
 						// Commit through the real handler, then hide its acknowledgement.
 						committed := httptest.NewRecorder()
-						mux.ServeHTTP(committed, r)
+						proxy.ServeHTTP(committed, r)
 						if committed.Code != http.StatusNoContent {
 							w.WriteHeader(http.StatusInternalServerError)
 							return
@@ -211,9 +225,29 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 				}
 			}
 		}
-		mux.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r)
 	}))
 	defer httpManager.Close()
+	startHeldRealityManager(t, f.ctx, coordinatorBinary, managerAddr, runtimeDSN.String(), exchangeDSN.String(), httpManager.URL)
+	certFile := filepath.Join(t.TempDir(), "manager-ca.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: httpManager.Certificate().Raw})
+	if err := os.WriteFile(certFile, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A local HTTP hop without a trusted HTTPS proxy cannot serve a claim.
+	insecure, err := http.NewRequestWithContext(f.ctx, http.MethodPost, managerURL.String()+"/api/v1/agent/credential-removals/claim", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insecure.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("Manager accepted an insecure claim: HTTP %d", res.StatusCode)
+	}
 	// Pin expected data from the real claim; the child claims again over HTTP.
 	task, err := exchange.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
 	if err != nil || task == nil {
@@ -250,7 +284,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal(err)
 	}
 	child := exec.CommandContext(f.ctx, agentBinary, "-test.run=^TestCredentialRemovalRealManagerChild$", "-test.v", "-test.timeout=75s")
-	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1")
+	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1", "SSL_CERT_FILE="+certFile)
 	child.Stdin = bytes.NewReader(wire)
 	out, err := child.CombinedOutput()
 	t.Logf("Runner requests: heartbeat=%d generic=%d claim=%d result=%d", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
@@ -294,6 +328,51 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		return confirmedAt, err
 	}
 	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, proof, signature, token, confirm)
+}
+
+func startHeldRealityManager(t *testing.T, ctx context.Context, binary, addr, runtimeURL, exchangeURL, publicURL string) {
+	t.Helper()
+	commandCtx, stop := context.WithCancel(ctx)
+	manager := exec.CommandContext(commandCtx, binary)
+	manager.Dir = "../.."
+	manager.Env = []string{
+		"ROUTEGATE_ENV=production",
+		"ROUTEGATE_HTTP_ADDR=" + addr,
+		"ROUTEGATE_PUBLIC_URL=" + publicURL,
+		"ROUTEGATE_DATABASE_MIGRATION_MODE=external",
+		"ROUTEGATE_DATABASE_URL=" + runtimeURL,
+		"ROUTEGATE_HELD_EXCHANGE_DATABASE_URL=" + exchangeURL,
+		"ROUTEGATE_MASTER_KEY_FILE=" + filepath.Join(t.TempDir(), "master.key"),
+		"ROUTEGATE_GEOIP_ENABLED=false",
+	}
+	manager.Stderr = io.Discard
+	if err := manager.Start(); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- manager.Wait() }()
+	t.Cleanup(func() { stop(); <-done })
+
+	probe := &http.Client{Timeout: 500 * time.Millisecond}
+	end := time.Now().Add(5 * time.Second)
+	for time.Now().Before(end) {
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatal("Manager startup failed", err)
+		default:
+		}
+		res, err := probe.Get("http://" + addr + "/api/admin/health")
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("Manager health route did not become ready")
 }
 
 func approveRealityRecovery(f dispatchGateFixture, submit func(string, any, any) error, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {

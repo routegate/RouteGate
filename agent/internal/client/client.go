@@ -31,8 +31,9 @@ const (
 )
 
 type Client struct {
-	managerURL string
-	httpClient *http.Client
+	managerURL   string
+	httpClient   *http.Client
+	requireHTTPS bool
 }
 
 type strictTaskAcknowledgementKey struct{}
@@ -63,6 +64,17 @@ func (e *httpStatusError) Error() string {
 
 func New(managerURL string) *Client {
 	return &Client{managerURL: strings.TrimRight(managerURL, "/"), httpClient: &http.Client{Timeout: timeout}}
+}
+
+// NewWithRequiredHTTPS protects the bearer used by the opt-in removal
+// Runner. Redirects cannot move requests or credentials to a different URL.
+func NewWithRequiredHTTPS(managerURL string) *Client {
+	c := New(managerURL)
+	c.requireHTTPS = true
+	c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return c
 }
 
 type registerRequest struct {
@@ -365,6 +377,9 @@ func (c *Client) doJSONExpectLimit(ctx context.Context, method, path, bearer str
 	req, err := http.NewRequestWithContext(ctx, method, c.managerURL+path, reader)
 	if err != nil {
 		return err
+	}
+	if c.requireHTTPS && (req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil) {
+		return errors.New("credential removal requires an HTTPS Manager URL")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
