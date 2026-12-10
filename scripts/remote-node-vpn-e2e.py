@@ -100,6 +100,40 @@ def verify_client_binding(client, active):
         raise RuntimeError("Cannot verify applied Reality key pair") from None
 
 
+INSTALL_STAGES = frozenset({
+    "detect_platform", "check_existing_installation", "configure_repository",
+    "refresh_package_index", "install_package", "verify_binary", "verify_service",
+})
+INSTALL_FAILURE_CODES = frozenset({
+    "installation_failed", "unsupported_installation_task", "unsupported_installation_operation",
+    "unsupported_platform", "unsupported_distribution", "unsupported_architecture",
+    "platform_detection_failed", "config_inspection_failed", "repository_configuration_failed",
+    "signing_key_download_failed", "signing_key_download_timeout", "signing_key_conflict",
+    "repository_source_conflict", "package_index_refresh_failed", "package_installation_failed",
+    "service_start_guard_failed", "service_start_guard_cleanup_failed",
+    "package_default_config_cleanup_failed", "service_stop_disable_failed", "service_handoff_failed",
+    "service_not_inactive", "service_not_disabled", "service_handoff_verification_failed",
+    "installed_binary_not_found", "binary_verification_failed", "binary_version_unavailable",
+    "installed_binary_version_mismatch", "service_verification_failed",
+})
+
+
+def installation_failure_diagnostic(job):
+    payload = job.get("resultPayload")
+    stages = payload.get("stages") if isinstance(payload, dict) else None
+    if isinstance(stages, list):
+        for stage in stages[:12]:
+            if not isinstance(stage, dict) or stage.get("status") != "failed":
+                continue
+            name, code = stage.get("stage"), stage.get("code")
+            if isinstance(name, str) and name in INSTALL_STAGES and isinstance(code, str) and code in INSTALL_FAILURE_CODES:
+                return f" (install_stage={name}, install_code={code})"
+    code = job.get("errorMessage")
+    if isinstance(code, str) and code in INSTALL_FAILURE_CODES:
+        return f" (install_code={code})"
+    return " (install_code=unclassified)"
+
+
 class API:
     def __init__(self, manager, token):
         self.manager, self.token = manager, token
@@ -131,7 +165,9 @@ class API:
             last_status = status if status in ("pending", "queued", "in_progress", "running",
                                                 "succeeded", "failed") else "unrecognized"
             if status in ("succeeded", "failed"):
-                require(status == expected, f"Job ended {status}; expected {expected}")
+                if status != expected:
+                    diagnostic = installation_failure_diagnostic(job) if phase == "install" else ""
+                    raise RuntimeError(f"Job ended {status}; expected {expected}{diagnostic}")
                 return job
             time.sleep(1)
         # Only allowlisted phase names are emitted; never print journal content.
