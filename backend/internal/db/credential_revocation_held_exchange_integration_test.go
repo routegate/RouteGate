@@ -58,9 +58,11 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 			t.Error(err)
 		}
 	})
-	coordinator := heldRemovalCoordinator(t, heldCoordinatorLogin(t, f, func(role, password string) error {
+	coordinatorPool := heldTestLogin(t, f.ctx, f.pool, os.Getenv("ROUTEGATE_TEST_DATABASE_URL"), "rg140_test_held_coordinator", func(role, password string) error {
 		return ProvisionHeldCoordinatorLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
-	}), authority, verifier)
+	})
+	checkHeldCoordinatorLogin(t, f.ctx, coordinatorPool)
+	coordinator := heldRemovalCoordinator(t, coordinatorPool, authority, verifier)
 	provision := func(role, password string) error {
 		return ProvisionHeldExchangeLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
 	}
@@ -235,7 +237,7 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 
 func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *revocations.Service {
 	t.Helper()
-	exchange := heldTestLogin(t, f, "rg140_test_agent_exchange", provision)
+	exchange := heldTestLogin(t, f.ctx, f.pool, os.Getenv("ROUTEGATE_TEST_DATABASE_URL"), "rg140_test_agent_exchange", provision)
 	if err := CheckHeldExchangeLogin(f.ctx, exchange); err != nil {
 		t.Fatal("restricted Agent exchange login refused", err)
 	}
@@ -262,10 +264,9 @@ func heldExchangeService(t *testing.T, f dispatchGateFixture, provision func(rol
 	return revocations.NewService(exchange)
 }
 
-func heldCoordinatorLogin(t *testing.T, f dispatchGateFixture, provision func(role, password string) error) *pgxpool.Pool {
+func checkHeldCoordinatorLogin(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
-	pool := heldTestLogin(t, f, "rg140_test_held_coordinator", provision)
-	if err := CheckHeldCoordinatorLogin(f.ctx, pool); err != nil {
+	if err := CheckHeldCoordinatorLogin(ctx, pool); err != nil {
 		t.Fatal("restricted Coordinator login refused", err)
 	}
 	for _, query := range []string{
@@ -279,16 +280,15 @@ func heldCoordinatorLogin(t *testing.T, f dispatchGateFixture, provision func(ro
 		"INSERT INTO routegate_dispatch.confirmed_removals(operation_id) SELECT NULL::uuid WHERE false",
 		"INSERT INTO routegate_dispatch.removal_results(operation_id) SELECT NULL::uuid WHERE false",
 	} {
-		_, err := pool.Exec(f.ctx, query)
+		_, err := pool.Exec(ctx, query)
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Fatalf("Coordinator login must be denied %s, got %v", query, err)
 		}
 	}
-	return pool
 }
 
-func heldTestLogin(t *testing.T, f dispatchGateFixture, role string, provision func(role, password string) error) *pgxpool.Pool {
+func heldTestLogin(t *testing.T, ctx context.Context, admin *pgxpool.Pool, databaseURL, role string, provision func(role, password string) error) *pgxpool.Pool {
 	t.Helper()
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -301,25 +301,25 @@ func heldTestLogin(t *testing.T, f dispatchGateFixture, role string, provision f
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := f.pool.Exec(ctx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
+		if _, err := admin.Exec(ctx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
 			t.Error(err)
 		}
 	})
 	if err := provision(role, strings.Repeat("b", 64)); err == nil {
-		t.Fatal("provisioning adopted an existing login login")
+		t.Fatal("provisioning adopted an existing login")
 	}
-	cfg, err := pgxpool.ParseConfig(os.Getenv("ROUTEGATE_TEST_DATABASE_URL"))
+	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.ConnConfig.User = role
 	cfg.ConnConfig.Password = password
-	login, err := pgxpool.NewWithConfig(f.ctx, cfg)
+	login, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(login.Close)
-	if err := login.Ping(f.ctx); err != nil {
+	if err := login.Ping(ctx); err != nil {
 		t.Fatal("original login credentials failed after the duplicate provisioning attempt", err)
 	}
 	return login

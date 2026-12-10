@@ -55,66 +55,51 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, pool, in, done := preparedRemovalRealityFixture(t, strconv.Itoa(port))
-	f := dispatchGateFromPreparation(t, ctx, pool, in, "", done, agents.HashToken(token))
+	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
+	if migrator == "" {
+		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")
+	}
+	pool, admin, ownerDSN, adminDSN := newHeldRealityDatabase(t, migrator)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	const runtimeUser = "rg140_test_issuance_runtime"
+	runtime := heldTestLogin(t, ctx, admin, adminDSN, runtimeUser,
+		provisionRealityLogin(ctx, migrator, adminDSN, "--create-runtime-role", "--runtime-password-stdin"))
+	// An incomplete catalog must fail before installing any protected objects.
+	if err := InstallHeldDispatchSchema(ctx, pool, runtimeUser, t.TempDir()); !errors.Is(err, ErrExternalMigrationIncomplete) {
+		t.Fatalf("expected protected schema install to reject an incomplete catalog, got %v", err)
+	}
+	var schemaExists bool
+	if err := pool.QueryRow(ctx, "SELECT to_regnamespace('routegate_dispatch') IS NOT NULL").Scan(&schemaExists); err != nil || schemaExists {
+		t.Fatal("refused install left a protected schema or could not verify its absence", err)
+	}
+	runtimeDSN, err := url.Parse(ownerDSN)
+	if err != nil {
+		t.Fatal("cannot parse disposable PostgreSQL URL")
+	}
+	runtimeDSN.User = url.UserPassword(runtimeUser, runtime.Config().ConnConfig.Password)
+	install := exec.CommandContext(ctx, migrator, "--install-held-dispatch-schema")
+	install.Dir = "../.."
+	install.Env = []string{
+		"ROUTEGATE_MIGRATOR_DATABASE_URL=" + ownerDSN,
+		"ROUTEGATE_DATABASE_URL=" + runtimeDSN.String(),
+	}
+	if err := install.Run(); err != nil {
+		t.Fatal("dedicated migrator failed to install protected terminal schema", err)
+	}
+	if err := CheckHeldDispatchRuntimeIsolation(ctx, runtime); err != nil {
+		t.Fatal(err)
+	}
+	ctx, pool, in, done := prepareRemovalRealityFixture(t, strconv.Itoa(port), ctx, pool, cancel)
+	f := dispatchGateFromPreparation(t, ctx, pool, runtime, in, "", done, agents.HashToken(token))
 	if _, err := pool.Exec(ctx, `UPDATE agents SET capabilities=capabilities || '{"credentialRemovalV1":true,"runtimeMutationFencingV1":true}'::jsonb WHERE id=$1::uuid`, f.agent); err != nil {
 		t.Fatal(err)
 	}
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
 	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
-	var database string
-	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
-		t.Fatal("requires disposable routegate_ci", err)
-	}
-	runtime, runtimeUser := heldIssuanceRuntime(t, f)
-	// An incomplete catalog must fail before installing any protected objects.
-	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, t.TempDir()); !errors.Is(err, ErrExternalMigrationIncomplete) {
-		t.Fatalf("expected protected schema install to reject an incomplete catalog, got %v", err)
-	}
-	var schemaExists bool
-	if err := f.pool.QueryRow(f.ctx, "SELECT to_regnamespace('routegate_dispatch') IS NOT NULL").Scan(&schemaExists); err != nil || schemaExists {
-		t.Fatal("refused install left a protected schema or could not verify its absence", err)
-	}
-	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
-	if migrator == "" {
-		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")
-	}
-	ownerDSN := os.Getenv("ROUTEGATE_TEST_DATABASE_URL")
-	runtimeDSN, err := url.Parse(ownerDSN)
-	if err != nil {
-		t.Fatal("cannot parse disposable PostgreSQL URL")
-	}
-	runtimeDSN.User = url.UserPassword(runtimeUser, runtime.Config().ConnConfig.Password)
-	install := exec.CommandContext(f.ctx, migrator, "--install-held-dispatch-schema")
-	install.Dir = "../.."
-	install.Env = append(os.Environ(),
-		"ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN,
-		"ROUTEGATE_DATABASE_URL="+runtimeDSN.String(),
-	)
-	if err := install.Run(); err != nil {
-		t.Fatal("dedicated migrator failed to install protected terminal schema", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := f.pool.Exec(ctx, "DROP SCHEMA routegate_dispatch CASCADE"); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := CheckHeldDispatchRuntimeIsolation(f.ctx, runtime); err != nil {
-		t.Fatal(err)
-	}
-	provisionRole := func(kind string) func(string, string) error {
-		return func(role, password string) error {
-			provision := exec.CommandContext(f.ctx, migrator, "--create-held-"+kind+"-role", role, "--held-"+kind+"-manager-role", runtimeUser)
-			provision.Dir = install.Dir
-			provision.Env = append(os.Environ(), "ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN)
-			provision.Stdin = strings.NewReader(password + "\n")
-			return provision.Run()
-		}
-	}
-	coordinatorPool := heldCoordinatorLogin(t, f, provisionRole("coordinator"))
+	coordinatorPool := heldTestLogin(t, f.ctx, admin, adminDSN, "rg140_test_held_coordinator",
+		provisionRealityLogin(f.ctx, migrator, adminDSN, "--create-held-coordinator-role", "--held-coordinator-manager-role", runtimeUser))
+	checkHeldCoordinatorLogin(t, f.ctx, coordinatorPool)
 	coordinator := heldRemovalCoordinator(t, coordinatorPool, authority, verifier)
 	coordinatorBinary := os.Getenv("ROUTEGATE_TEST_REMOVAL_COORDINATOR_BINARY")
 	if coordinatorBinary == "" {
@@ -161,7 +146,11 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		receipt.JobID != decision.ApplyJobID || receipt.VersionID != decision.CandidateVersionID {
 		t.Fatal("Coordinator command did not issue the expected held job", err)
 	}
-	exchangePool := heldTestLogin(t, f, "rg140_test_agent_exchange", provisionRole("exchange"))
+	exchangePool := heldTestLogin(t, f.ctx, admin, adminDSN, "rg140_test_agent_exchange",
+		provisionRealityLogin(f.ctx, migrator, adminDSN, "--create-held-exchange-role", "--held-exchange-manager-role", runtimeUser))
+	if err := CheckHeldExchangeLogin(f.ctx, exchangePool); err != nil {
+		t.Fatal("restricted Agent exchange login refused", err)
+	}
 	exchange := revocations.NewService(exchangePool)
 	exchangeDSN := *runtimeDSN
 	exchangeConfig := exchangePool.Config().ConnConfig
@@ -311,7 +300,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	// Sign only after the child verified real session termination, cached UUID
 	// refusal and survivor traffic. This remains an isolated verifier fixture.
-	proof, signature := checkRemovalTerminalEvidence(t, f, decision.Audience, private, verifierPrivate, verifier)
+	proof, signature := checkRemovalTerminalEvidence(t, f, revocations.NewService(coordinatorPool), decision.Audience, private, verifierPrivate, verifier)
 	var retained bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
  AND s.active_config_version_id=r.baseline_version_id
@@ -430,7 +419,7 @@ func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
 	}
 }
 
-func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
+func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, verifierService *revocations.Service, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
 	t.Helper()
 	var report []byte
 	var now time.Time
@@ -454,23 +443,23 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 		}
 		return ed25519.Sign(key, message)
 	}
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, sign(proof, private)); err != nil {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, sign(proof, private)); err != nil {
 		t.Fatal("valid independently signed traffic evidence refused", err)
 	}
 	dispatchAuthority, err := revocations.NewRemovalVerificationAuthority(audience, dispatchKey.Public().(ed25519.PublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, dispatchAuthority, sign(proof, dispatchKey)); !errors.Is(err, revocations.ErrPreflight) {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, dispatchAuthority, sign(proof, dispatchKey)); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("dispatch signer was allowed to verify its own operation", err)
 	}
 	otherAuthority, otherKey := newHeldRemovalTrafficVerifier(t, audience)
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, otherAuthority, sign(proof, otherKey)); !errors.Is(err, revocations.ErrPreflight) {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, otherAuthority, sign(proof, otherKey)); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("a verifier not pinned at issuance was allowed to confirm removal", err)
 	}
 	badSignature := bytes.Clone(sign(proof, private))
 	badSignature[0] ^= 1
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, badSignature); !errors.Is(err, revocations.ErrPreflight) {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, badSignature); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("tampered traffic signature accepted", err)
 	}
 	for _, tc := range []struct {
@@ -498,7 +487,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 		t.Run(tc.name, func(t *testing.T) {
 			changed := proof
 			tc.edit(&changed)
-			if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, changed, authority, sign(changed, private)); !errors.Is(err, revocations.ErrPreflight) {
+			if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, changed, authority, sign(changed, private)); !errors.Is(err, revocations.ErrPreflight) {
 				t.Fatal("invalid traffic observation accepted", err)
 			}
 		})

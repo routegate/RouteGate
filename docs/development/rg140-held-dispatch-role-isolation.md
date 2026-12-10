@@ -98,9 +98,16 @@ without following redirects. Recovery also requires the existing pinned
 audience, approval public key and Agent generation.
 
 The disposable acceptance uses the shipped Manager process behind an HTTPS
-reverse proxy. Production still requires acceptance with the deployed
-identities, keys and proxy. Keep the protected schema outside the numbered
-migration catalog until then.
+reverse proxy. Each scenario starts with a fresh PostgreSQL database owned by
+an unprivileged migration login. The PostgreSQL administrator provisions
+Manager, Coordinator and Agent exchange logins through the migrator. The
+Manager login prepares and stages revocation. Coordinator signs nothing
+itself and uses the independent proofs supplied by the test signers.
+
+The preparation and staging functions are internal APIs. Production acceptance
+needs the authenticated operator path into those functions as well as the
+deployed identities, keys and proxy. Keep the protected schema outside the
+numbered migration catalog until then.
 
 ## Historical integration checkpoint — 23 November 2026
 
