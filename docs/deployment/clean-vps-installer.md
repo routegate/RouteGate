@@ -161,6 +161,27 @@ Advanced reviewers of the new release may separately verify the
 attestations from the **same pinned published tag**. These checks do not
 replace public HTTPS and real-VPN-client acceptance on a disposable VPS.
 
+## Changing a VPN node public IP
+
+For a VPN or Hybrid node, set **Client connection hostname** in its Settings.
+Use a DNS name you control. This addresses VLESS, WireGuard, Shadowsocks and
+MTProto connections. Hysteria2 uses its configured protocol domain for TLS.
+
+1. Verify the listener and the new address from a client network. Point the
+   hostname's DNS records at the new address and verify the lookup.
+2. Save the hostname and the new public IP in the existing node's Settings.
+   Review the before and after endpoints shown in the form before saving.
+3. Refresh devices that still use the old endpoint and test a real client
+   connection. The existing subscription URL serves the new endpoint. Devices
+   using the same DNS name can reconnect after DNS caches expire. Imported
+   static IP profiles need a one-time update.
+
+RouteGate keeps identities, keys and subscription tokens during the change.
+DNS and the VPS address are configured in their respective provider panels.
+To roll back while the old address is still reachable, restore the previous
+DNS records and public IP in the same node. Clearing the optional hostname
+restores IP-first endpoint selection.
+
 ## Installer options
 
 ```text

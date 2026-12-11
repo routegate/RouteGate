@@ -617,10 +617,19 @@ jobs:
             -v "$fixture/manager/migrations:/opt/routegate-manager/migrations:ro" \
             postgres:16)
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
+          # The image uses a socket-only server for initdb before starting PostgreSQL over TCP.
+          ready=0
           for attempt in {1..60}; do
-            if docker exec "$container" pg_isready -U postgres; then break; fi
+            if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres; then
+              ready=1
+              break
+            fi
             sleep 1
           done
+          if (( ready == 0 )); then
+            printf 'Disposable PostgreSQL did not become ready over TCP.\n' >&2
+            exit 1
+          fi
           docker exec -u root "$container" bash /test/scripts/test-installer-database-container.sh
           endpoint=$(docker port "$container" 5432/tcp)
           [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]

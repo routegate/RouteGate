@@ -59,8 +59,8 @@ func TestMigrationsApplyFromScratchOnPostgreSQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read applied schema version: %v", err)
 	}
-	if version != "000170_credential_removal_dispatch_stages" {
-		t.Fatalf("applied schema version = %q, want 000170_credential_removal_dispatch_stages", version)
+	if version != "000171_server_client_hostname" {
+		t.Fatalf("applied schema version = %q, want 000171_server_client_hostname", version)
 	}
 	assertRawTrafficArchivalPreservesDailyRollup(t, ctx, pool)
 	assertAgentMaintenanceJobContract(t, ctx, pool)
@@ -547,8 +547,8 @@ func TestRuntimeMetricsBackfillMigrationRepairsAppliedSchemaDrift(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read applied schema version: %v", err)
 	}
-	if version != "000170_credential_removal_dispatch_stages" {
-		t.Fatalf("applied schema version = %q, want 000170_credential_removal_dispatch_stages", version)
+	if version != "000171_server_client_hostname" {
+		t.Fatalf("applied schema version = %q, want 000171_server_client_hostname", version)
 	}
 }
 
@@ -603,7 +603,7 @@ func TestMigrationsRefuseForeignHistoryBeforePendingSQL(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO public.schema_migrations(version) VALUES ('000175_foreign_branch')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "000171_resume_canary.up.sql"), []byte("CREATE TABLE public.resume_canary(id integer);"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "000172_resume_canary.up.sql"), []byte("CREATE TABLE public.resume_canary(id integer);"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(ctx, pool, dir, slog.Default()); err == nil {
