@@ -32,7 +32,7 @@ const (
 	AvailabilityUnsupportedPlatform = "unsupported_platform"
 	AvailabilityIncompleteRelease   = "incomplete_release"
 
-	DiscoverySourceOfficialGitHub = "github:ikaevus/RouteGate/releases/latest"
+	DiscoverySourceOfficialGitHub = "github:" + officialReleaseRepository + "/releases/latest"
 	ProvenanceUnverified          = "unverified"
 	ProvenanceVerified            = "verified"
 	ProvenanceVerificationRG96B   = "rg96b_provenance_and_manifest_verification_required"

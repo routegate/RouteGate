@@ -19,6 +19,7 @@ func TestProductionLikeDownMigrationIsAtomicWithHistoryRemoval(t *testing.T) {
 	if databaseURL == "" {
 		t.Skip("ROUTEGATE_TEST_DATABASE_URL is not set")
 	}
+	t.Setenv("RG_UPDATE_LOCK_FILE", filepath.Join(t.TempDir(), "host-update.lock"))
 	if _, err := exec.LookPath("psql"); err != nil {
 		t.Fatalf("psql is required when ROUTEGATE_TEST_DATABASE_URL is set: %v", err)
 	}

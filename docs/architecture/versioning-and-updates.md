@@ -119,8 +119,8 @@ The attestation step is pinned to an immutable full commit SHA rather than a mut
 The RouteGate updater must not treat "has a valid Sigstore signature" as sufficient. Verification enforces all of these boundaries:
 
 1. the artifact or manifest digest matches the attestation subject;
-2. the attestation is associated with `ikaevus/RouteGate`;
-3. the signer workflow is exactly `ikaevus/RouteGate/.github/workflows/release.yml`;
+2. the attestation is associated with `routegate/RouteGate`;
+3. the signer workflow is exactly `routegate/RouteGate/.github/workflows/release.yml`;
 4. the attestation predicate is the expected SLSA build-provenance type;
 5. the manifest itself passes the strict RG-96A1 structural and artifact-integrity checks;
 6. the selected artifact matches the requested OS/architecture and its digest matches the verified manifest.
@@ -131,8 +131,8 @@ An operator can perform the same offline-bundle verification with GitHub CLI, fo
 
 ```bash
 gh attestation verify release-manifest.json \
-  --repo ikaevus/RouteGate \
-  --signer-workflow ikaevus/RouteGate/.github/workflows/release.yml \
+  --repo routegate/RouteGate \
+  --signer-workflow routegate/RouteGate/.github/workflows/release.yml \
   --bundle release-manifest.attestation.json
 ```
 
@@ -211,7 +211,7 @@ Update preflight lifecycle events use the existing audit subsystem. The durable 
 
 RG-96C2 extends the same durable update-job history with a manual, read-only `discovery` operation and platform target selection.
 
-An authenticated administrator with `system:manage` can explicitly request discovery. Only that request causes the Manager to contact the fixed official endpoint `https://api.github.com/repos/ikaevus/RouteGate/releases/latest`. C2 does not add a timer, startup check, background poller, configurable repository, release URL, trust root, channel, command, or filesystem path. Redirects are rejected, the request and response are bounded, and unsupported runtime platforms return without performing an outbound request.
+An authenticated administrator with `system:manage` can explicitly request discovery. Only that request causes the Manager to contact the fixed official endpoint `https://api.github.com/repos/routegate/RouteGate/releases/latest`. C2 does not add a timer, startup check, background poller, configurable repository, release URL, trust root, channel, command, or filesystem path. Redirects are rejected, the request and response are bounded, and unsupported runtime platforms return without performing an outbound request.
 
 Discovery parses only bounded release metadata needed for target selection: the tag, release flags, publication time, and asset names/sizes. For supported `linux/amd64` and `linux/arm64` Managers it selects the expected manifest, attestations, checksums, and matching platform bundle by name. Missing required assets produce a successful but non-actionable `incomplete_release` result rather than an update-ready claim.
 

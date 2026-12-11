@@ -7,6 +7,10 @@ import { createServer } from 'vite';
 // This test creates records. It must only run against the disposable CI database.
 assert.equal(process.env.ROUTEGATE_E2E_ISOLATED, '1', 'Use the isolated workspace integration job');
 const database = new URL(process.env.ROUTEGATE_DATABASE_URL);
+if (process.env.ROUTEGATE_E2E_RUNTIME_ROLE === '1') {
+  assert.equal(database.username, 'rg140_workspace_runtime');
+  assert.equal(process.env.ROUTEGATE_DATABASE_MIGRATION_MODE, 'external');
+}
 assert.equal(database.pathname, '/routegate_workspace_e2e');
 assert.ok(['127.0.0.1', 'localhost'].includes(database.hostname));
 const managerUrl = 'http://127.0.0.1:18080';

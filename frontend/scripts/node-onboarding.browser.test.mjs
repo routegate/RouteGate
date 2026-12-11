@@ -65,7 +65,11 @@ async function open(path, fixture = {}, locale = 'en') {
     if (path === base) return json(server);
     if (path === '/api/v1/routing-profiles') return json({ items: [] });
     if (path === `${base}/routing-profile`) return json({ serverId: id, routingProfile: null });
-    if (path === `${base}/protocol-settings`) return json(settings);
+    if (path === `${base}/protocol-settings`) {
+      if (method === 'GET' && fixture.loadError) return json({ message: 'Fixture load refused' }, 404);
+      if (method !== 'GET' && fixture.saveError) return json({ message: 'Fixture save refused' }, 409);
+      return json(settings);
+    }
     if (path === `${base}/registration-token`) {
       tokenCount += 1;
       return json({ serverId: id, registrationToken: `test-token-${tokenCount}`, expiresAt: '2099-01-01T00:00:00Z',
@@ -145,6 +149,10 @@ test('rendering displays static validation reasons and the account prerequisite'
   try {
     await page.getByRole('button', { name: 'Render config', exact: true }).click();
     await page.getByText('Fixture: missing inbound account credentials', { exact: true }).waitFor();
+    const detail = page.locator('.server-config-detail');
+    const feedback = await detail.locator('.form-message').boundingBox();
+    const actions = await detail.locator('.table-actions').boundingBox();
+    assert.ok(actions.y - feedback.y - feedback.height >= 8, 'space below validation feedback');
     await page.getByText('Validation failed. Correct the settings and render a new version.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Apply', exact: true }).isDisabled(), true);
     await page.getByText('An active VPN account must be assigned', { exact: false }).waitFor();
@@ -180,6 +188,12 @@ for (const success of [false, true]) {
         const previous = page.locator('.server-config-choice').filter({ hasText: 'v1' });
         await previous.getByText('Current', { exact: true }).waitFor();
         assert.equal(await page.locator('.server-deployment-job-detail').getByRole('link', { name: 'Protocol Settings →' }).getAttribute('href'), `/protocol-settings/${id}`);
+        const recovery = page.locator('.server-deployment-job-detail .form-message');
+        const explanation = await recovery.locator('p').boundingBox();
+        const links = recovery.locator('.form-actions');
+        const actions = await links.boundingBox();
+        assert.ok(actions.y - explanation.y - explanation.height >= 8, 'space above recovery links');
+        assert.equal(await links.getByRole('link').count(), 2);
       }
       const reads = requests.filter(item => item.path.endsWith('/config/apply-jobs')).length;
       await new Promise(resolve => setTimeout(resolve, 2500));
@@ -195,6 +209,40 @@ test('Russian mobile UI keeps the saved/applied distinction and next links', asy
   try {
     await page.getByText('Здесь показаны сохранённые настройки.', { exact: false }).waitFor();
     await page.getByRole('link', { name: 'Развёртывания →' }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const locale of ['en', 'ru']) {
+  test(`protocol save feedback leaves space around links and fields (${locale})`, async () => {
+    for (const saveError of [false, true]) {
+      const { page, errors } = await open(`/protocol-settings/${id}`, { saveError }, locale);
+      try {
+        const panel = page.locator('.protocol-advanced-settings');
+        const links = panel.locator('.form-actions').filter({ has: page.locator('a[href$="/deployments"]') });
+        const feedback = panel.locator(saveError ? '.form-message-error' : '.form-message:not(.form-message-error)');
+        await panel.locator('button[type="submit"]').click();
+        await feedback.waitFor();
+        const linksBox = await links.boundingBox();
+        const feedbackBox = await feedback.boundingBox();
+        const nextBox = await panel.locator('.protocol-settings-hint').last().boundingBox();
+        assert.ok(feedbackBox.y - linksBox.y - linksBox.height >= 8, 'space above save feedback');
+        assert.ok(nextBox.y - feedbackBox.y - feedbackBox.height >= 8, 'space below save feedback');
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    }
+  });
+}
+
+test('protocol load feedback leaves space below the panel header', async () => {
+  const { page, errors } = await open(`/protocol-settings/${id}`, { loadError: true });
+  try {
+    const panel = page.locator('.protocol-settings-panel');
+    const feedback = panel.locator('.form-message-error');
+    await feedback.waitFor();
+    const headerBox = await panel.locator('.panel-header').boundingBox();
+    const feedbackBox = await feedback.boundingBox();
+    assert.ok(feedbackBox.y - headerBox.y - headerBox.height >= 8, 'space above load feedback');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

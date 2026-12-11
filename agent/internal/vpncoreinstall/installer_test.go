@@ -1,16 +1,17 @@
 package vpncoreinstall
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestDetectPlatformSupportsDebianAndUbuntuLTS(t *testing.T) {
@@ -134,9 +135,9 @@ func TestInstallerExecutesOnlyExactAllowListedCommands(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	want := []string{
-		installer.aptGetPath + "\x00update",
+		installer.aptGetPath + "\x00update\x00-o\x00Dir::Etc::sourcelist=" + installer.sourcePath + "\x00-o\x00Dir::Etc::sourceparts=-\x00-o\x00APT::Get::List-Cleanup=0\x00-o\x00APT::Update::Error-Mode=any\x00-o\x00Acquire::Retries=3",
 		installer.systemctlPath + "\x00mask\x00--runtime\x00--quiet\x00sing-box.service",
-		installer.aptGetPath + "\x00install\x00--yes\x00--no-install-recommends\x00-o\x00Dpkg::Options::=--force-confold\x00sing-box",
+		installer.aptGetPath + "\x00install\x00--yes\x00--no-install-recommends\x00-o\x00Acquire::Retries=3\x00-o\x00Dpkg::Options::=--force-confold\x00sing-box=1.14.4",
 		installer.systemctlPath + "\x00unmask\x00--runtime\x00--quiet\x00sing-box.service",
 		installer.systemctlPath + "\x00disable\x00--now\x00--quiet\x00sing-box.service",
 		installer.systemctlPath + "\x00reset-failed\x00sing-box.service",
@@ -164,55 +165,11 @@ func TestInstallerExecutesOnlyExactAllowListedCommands(t *testing.T) {
 	}
 }
 
-func TestInstallerSigningKeyDownloadTimeoutReturnsStructuredFailure(t *testing.T) {
-	installer, calls := testInstaller(t)
-	installer.downloadTimeout = 20 * time.Millisecond
-	installer.download = func(ctx context.Context, _ string) ([]byte, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-
-	started := time.Now()
-	report, err := installer.Execute(context.Background(), OperationInstall)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("installer remained blocked for %s", elapsed)
-	}
-	assertInstallErrorCode(t, err, "signing_key_download_timeout")
-	assertStageCode(t, report, "configure_repository", "signing_key_download_timeout")
-	if len(*calls) != 0 {
-		t.Fatalf("commands executed after download timeout: %#v", *calls)
-	}
-}
-
-func TestSigningKeyHTTPDownloadHonorsContextDeadline(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-		<-request.Context().Done()
-	}))
-	defer server.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	_, err := downloadSigningKey(ctx, server.URL)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("download error = %v, want deadline exceeded", err)
-	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("HTTP download remained blocked for %s", elapsed)
-	}
-}
-
-func TestInstallerSigningKeyDownloadFailureReturnsStructuredFailure(t *testing.T) {
-	installer, calls := testInstaller(t)
-	installer.download = func(context.Context, string) ([]byte, error) {
-		return nil, errors.New("network unavailable")
-	}
-
-	report, err := installer.Execute(context.Background(), OperationInstall)
-	assertInstallErrorCode(t, err, "signing_key_download_failed")
-	assertStageCode(t, report, "configure_repository", "signing_key_download_failed")
-	if len(*calls) != 0 {
-		t.Fatalf("commands executed after download failure: %#v", *calls)
+func TestSagerNetSigningKeyMatchesVerifiedPublisherKey(t *testing.T) {
+	digest := sha256.Sum256(sagerNetSigningKey)
+	const expected = "803d5a2f09fe9d360008161aa2684e7f49a211d48a4116d0651b08bdd90bdea1"
+	if hex.EncodeToString(digest[:]) != expected {
+		t.Fatal("embedded SagerNet signing key differs from the verified publisher key")
 	}
 }
 
@@ -232,7 +189,7 @@ func TestInstallerRepairsSourcePresentKeyMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read repaired key: %v", err)
 	}
-	if string(got) != "test-signing-key" {
+	if !bytes.Equal(got, sagerNetSigningKey) {
 		t.Fatalf("key = %q", got)
 	}
 }
@@ -242,7 +199,7 @@ func TestInstallerRepairsKeyPresentSourceMissing(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(installer.keyPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(installer.keyPath, []byte("test-signing-key"), 0o644); err != nil {
+	if err := os.WriteFile(installer.keyPath, sagerNetSigningKey, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -260,11 +217,10 @@ func TestInstallerRepairsKeyPresentSourceMissing(t *testing.T) {
 
 func TestInstallerRejectsConflictingRepositoryFilesWithoutOverwrite(t *testing.T) {
 	tests := []struct {
-		name         string
-		code         string
-		path         func(Installer) string
-		content      string
-		wantDownload bool
+		name    string
+		code    string
+		path    func(Installer) string
+		content string
 	}{
 		{
 			name: "source",
@@ -280,8 +236,7 @@ func TestInstallerRejectsConflictingRepositoryFilesWithoutOverwrite(t *testing.T
 			path: func(installer Installer) string {
 				return installer.keyPath
 			},
-			content:      "user-managed signing key\n",
-			wantDownload: true,
+			content: "user-managed signing key\n",
 		},
 	}
 	for _, test := range tests {
@@ -294,19 +249,10 @@ func TestInstallerRejectsConflictingRepositoryFilesWithoutOverwrite(t *testing.T
 			if err := os.WriteFile(path, []byte(test.content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			downloaded := false
-			originalDownload := installer.download
-			installer.download = func(ctx context.Context, url string) ([]byte, error) {
-				downloaded = true
-				return originalDownload(ctx, url)
-			}
 
 			report, err := installer.Execute(context.Background(), OperationInstall)
 			assertInstallErrorCode(t, err, test.code)
 			assertStageCode(t, report, "configure_repository", test.code)
-			if downloaded != test.wantDownload {
-				t.Fatalf("downloaded = %v, want %v", downloaded, test.wantDownload)
-			}
 			got, readErr := os.ReadFile(path)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -419,12 +365,6 @@ func testInstaller(t *testing.T) (Installer, *[]string) {
 		keyPath:           filepath.Join(root, "keyrings", "sagernet.asc"),
 		sourcePath:        filepath.Join(root, "sources", "sagernet.sources"),
 		serviceName:       DefaultServiceName,
-		download: func(_ context.Context, url string) ([]byte, error) {
-			if url != signingKeyURL {
-				t.Fatalf("unexpected URL %q", url)
-			}
-			return []byte("test-signing-key"), nil
-		},
 		run: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			calls = append(calls, strings.Join(append([]string{name}, args...), "\x00"))
 			switch {
@@ -440,7 +380,7 @@ func testInstaller(t *testing.T) (Installer, *[]string) {
 				}
 				return nil, nil
 			case strings.HasSuffix(name, "sing-box"):
-				return []byte("sing-box version 1.12.0\n"), nil
+				return []byte("sing-box version 1.14.4\n"), nil
 			case strings.HasSuffix(name, "systemctl") && len(args) > 2 && args[0] == "show" && args[2] == "ActiveState":
 				return []byte("inactive\n"), nil
 			case strings.HasSuffix(name, "systemctl") && len(args) > 2 && args[0] == "show" && args[2] == "UnitFileState":
@@ -453,4 +393,46 @@ func testInstaller(t *testing.T) (Installer, *[]string) {
 		},
 	}
 	return installer, &calls
+}
+
+func TestInstallerVersionPolicyPreservesExistingRuntime(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			installer, calls := testInstaller(t)
+			if existing {
+				if err := os.WriteFile(installer.packageBinaryPath, []byte("test"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := installer.run
+			installer.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				output, err := run(ctx, name, args...)
+				if name == installer.packageBinaryPath {
+					return []byte("sing-box version 1.14.6\n"), nil
+				}
+				return output, err
+			}
+			report, err := installer.Execute(context.Background(), OperationInstall)
+			if existing {
+				if err != nil || report.Status != "succeeded" || len(*calls) != 2 {
+					t.Fatalf("existing runtime was not preserved: %#v, %v, %#v", report, err, *calls)
+				}
+			} else {
+				assertInstallErrorCode(t, err, "installed_binary_version_mismatch")
+			}
+		})
+	}
+}
+
+func TestPackageInstallationFailureCode(t *testing.T) {
+	for _, tc := range []struct{ output, code string }{
+		{"E: Version '1.14.4' for 'sing-box' was not found", "pinned_package_unavailable"},
+		{"E: Failed to fetch https://example.invalid/private", "package_fetch_failed"},
+		{"E: Sub-process /usr/bin/dpkg returned an error code (1)", "package_dpkg_failed"},
+		{"other details", "package_installation_failed"},
+	} {
+		if got := packageInstallationFailureCode([]byte(tc.output)); got != tc.code {
+			t.Errorf("failure code = %q, want %q", got, tc.code)
+		}
+	}
 }

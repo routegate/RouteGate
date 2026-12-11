@@ -13,7 +13,7 @@ export function Section({ title, description, aside, tone = 'default', children 
   const titleId = useId();
 
   return (
-    <section className={`panel workspace-section${tone === 'danger' ? ' workspace-section-danger' : ''}`} aria-labelledby={titleId}>
+    <section className={`panel workspace-section form-content-flow${tone === 'danger' ? ' workspace-section-danger' : ''}`} aria-labelledby={titleId}>
       <div className="workspace-section-header">
         <div>
           <h3 id={titleId}>{title}</h3>

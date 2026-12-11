@@ -18,6 +18,7 @@ import { Notice } from '../../shared/ui/Notice';
 import { StatusBadge } from '../../shared/ui/StatusBadge';
 import { getVpnAccountManagementCopy } from './vpnAccountManagementCopy';
 import { getAccountTransfer } from '../../entities/vpnAccount/api/vpnAccountTransferApi';
+import { CredentialRevocationPanel, useCredentialRevocationStatus } from './CredentialRevocationPanel';
 
 // Identity/administrative data only. Status changes go through the explicit
 // Activate/Suspend/Revoke actions below (never a status dropdown), and server
@@ -45,12 +46,19 @@ export function VpnAccountManagementPanel({ accountId }: { accountId?: string })
     queryFn: () => getVpnAccount(accountId ?? ''),
     enabled: Boolean(accountId),
   });
+  const credentialRevocation = useCredentialRevocationStatus(accountId ?? '', Boolean(accountId) && accountQuery.isSuccess);
 
   const notesQuery = useQuery({
     queryKey: ['vpn-account-notes', accountId],
     queryFn: () => getVpnAccountNotes(accountId ?? ''),
     enabled: Boolean(accountId),
   });
+  const revocationState = credentialRevocation.data?.state;
+  useEffect(() => {
+    if (revocationState !== 'confirmed') return;
+    void queryClient.invalidateQueries({ queryKey: ['vpn-account', accountId] });
+    void queryClient.invalidateQueries({ queryKey: ['vpn-accounts'] });
+  }, [accountId, queryClient, revocationState]);
   // Deletion is never a way to shortcut a reserved RG-140 transfer.
   // Fail closed until the read-only transfer status can be verified.
   const transferQuery = useQuery({
@@ -279,7 +287,7 @@ export function VpnAccountManagementPanel({ accountId }: { accountId?: string })
       </Section>
 
       <Section title={copy.lifecycleTitle} description={copy.lifecycleSubtitle} aside={<StatusBadge status={account.status} />}>
-        {['suspended', 'revoked', 'expired'].includes(account.status) && (
+        {['suspended', 'revoked', 'expired'].includes(account.status) && revocationState !== 'confirmed' && (
           <Notice tone="warning">
             <p>{copy.runtimeNotConfirmed}</p>
             {account.serverId && (
@@ -295,6 +303,8 @@ export function VpnAccountManagementPanel({ accountId }: { accountId?: string })
           <button className="small-button" type="button" disabled={actionPending || account.status === 'revoked'} onClick={handleRevoke}>{copy.revoke}</button>
         </div>
       </Section>
+
+      <CredentialRevocationPanel key={accountId} accountId={accountId} disabled={actionPending} status={credentialRevocation} />
 
       <Section title={copy.dangerZone} description={copy.dangerSubtitle} tone="danger">
         {pendingTransfer && (

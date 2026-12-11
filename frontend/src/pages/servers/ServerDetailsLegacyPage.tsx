@@ -1031,7 +1031,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
 
       </div>
       <div className="server-workspace-domain" hidden={activeSection !== 'deployments'}>
-      <div className="panel admin-table-panel">
+      <div className="panel admin-table-panel form-content-flow">
         <div className="panel-header">
           <div>
             <div className="panel-title">{t('serverDetails.configVersions')}</div>
@@ -1135,7 +1135,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
               const canDeleteConfigVersion = !isCurrentConfig && !version.pinned && !hasActiveDeployment;
 
               return (
-                <section className="server-config-detail" key={version.id} aria-label={t('serverDetails.selectedVersion', { version: version.version })}>
+                <section className="server-config-detail form-content-flow" key={version.id} aria-label={t('serverDetails.selectedVersion', { version: version.version })}>
                   <h3>{t('serverDetails.selectedVersion', { version: version.version })}</h3>
                   <div className="timestamp-stack">
                     <StatusBadge status={version.status} />
@@ -1227,7 +1227,7 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
         )}
       </div>
 
-      <div className="panel admin-table-panel">
+      <div className="panel admin-table-panel form-content-flow">
         <div className="panel-header">
           <div>
             <div className="panel-title">{t('serverDetails.applyJobs')}</div>
@@ -1293,10 +1293,12 @@ export function ServerDetailsPage({ vpnPanel, connectionGuidance }: { vpnPanel?:
                     </summary>
                     <div className="server-deployment-job-detail">
                       {job.status === 'failed' && (
-                        <div className="form-message form-message-error">
+                        <div className="form-message form-message-error form-content-flow">
                           <p>{t(job.resultPayload?.failedStage === 'validate' ? 'serverDetails.deploymentNodeValidationFailed' : 'serverDetails.deploymentApplyFailed')}</p>
-                          <Link className="text-link" to={`/protocol-settings/${encodeURIComponent(serverId)}`}>{t('navigation.protocolSettings')} →</Link>{' '}
-                          <Link className="text-link" to={sectionPath('connection')}>{t('serverWorkspace.connection')} →</Link>
+                          <div className="form-actions">
+                            <Link className="text-link" to={`/protocol-settings/${encodeURIComponent(serverId)}`}>{t('navigation.protocolSettings')} →</Link>
+                            <Link className="text-link" to={sectionPath('connection')}>{t('serverWorkspace.connection')} →</Link>
+                          </div>
                         </div>
                       )}
                       <DetailRow label={t('serverDetails.versionIdentifier')}>{job.configVersionId}</DetailRow>

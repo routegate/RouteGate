@@ -1,3 +1,5 @@
+import base64
+import copy
 import importlib.util
 import os
 from pathlib import Path
@@ -17,6 +19,28 @@ ENV = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
 
 
 class VPNContinuationTests(unittest.TestCase):
+    def test_binding_uses_derived_public_key_and_rejects_each_stale_field(self):
+        # RFC 7748 X25519 test vector, never a deployment credential.
+        private = base64.urlsafe_b64encode(bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")).decode().rstrip("=")
+        public = base64.urlsafe_b64encode(bytes.fromhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")).decode().rstrip("=")
+        client = e2e.client_config(LINK.replace("test-public-key", public))
+        peer = client["outbounds"][0]
+        active = {"inbounds": [{"type": "vless", "listen_port": peer["server_port"],
+                  "users": [{"uuid": peer["uuid"], "flow": peer["flow"]}],
+                  "tls": {"enabled": True, "server_name": e2e.TARGET,
+                          "reality": {"enabled": True, "short_id": ["aabbccdd"], "private_key": private}}}]}
+        e2e.verify_client_binding(client, active)
+        for field in ("server_port", "uuid", "flow", "server_name", "short_id", "public_key"):
+            changed = copy.deepcopy(client)
+            out = changed["outbounds"][0]
+            if field in out: out[field] = 1 if field == "server_port" else "wrong"
+            elif field == "server_name": out["tls"][field] = "wrong"
+            else: out["tls"]["reality"][field] = "wrong"
+            with self.subTest(field=field), self.assertRaises(RuntimeError) as caught:
+                e2e.verify_client_binding(changed, active)
+            self.assertNotIn(private, str(caught.exception))
+            self.assertNotIn(public, str(caught.exception))
+
     def test_served_link_is_used_without_overrides(self):
         outbound = e2e.client_config(LINK)["outbounds"][0]
         self.assertEqual((outbound["server"], outbound["server_port"]), ("127.0.0.1", 8443))
@@ -66,6 +90,38 @@ class VPNContinuationTests(unittest.TestCase):
         with patch.object(api, "call", return_value={"status": "failed"}):
             self.assertEqual(api.wait_job("/test", expected="failed")["status"], "failed")
 
+    def test_install_failure_logs_only_known_stage_and_code(self):
+        api = e2e.API("http://127.0.0.1:18080", "private-token")
+        job = {"status": "failed", "errorMessage": "private-command", "resultPayload": {"stages": [
+            {"stage": {"private": True}, "status": "failed", "code": ["private"]},
+            {"stage": "install_package", "status": "failed", "code": "package_installation_failed",
+             "stderr": "private-package-output"},
+        ]}}
+        with patch.object(api, "call", return_value=job):
+            with self.assertRaisesRegex(RuntimeError, "install_stage=install_package, install_code=package_installation_failed") as caught:
+                api.wait_job("/test", phase="install")
+        self.assertNotIn("private", str(caught.exception))
+        job["resultPayload"]["stages"].pop()
+        self.assertEqual(e2e.installation_failure_diagnostic(job), " (install_code=unclassified)")
+
+    def test_command_failure_exposes_only_fixed_phase_and_exit_code(self):
+        private = "private-token-and-key"
+        failure = subprocess.CompletedProcess([], 97, private.encode(), private.encode())
+        with patch.object(e2e.subprocess, "run", return_value=failure):
+            with self.assertRaisesRegex(RuntimeError, "phase=reality_traffic, exit_code=97") as caught:
+                e2e.run("curl", "--fail", private)
+        self.assertNotIn(private, str(caught.exception))
+        timeout = subprocess.TimeoutExpired([private], 30, output=private, stderr=private)
+        with patch.object(e2e.subprocess, "run", side_effect=timeout):
+            with self.assertRaisesRegex(RuntimeError, "phase=local_command, budget=30s") as caught:
+                e2e.run(private)
+        self.assertNotIn(private, str(caught.exception))
+
+    def test_private_log_classification_never_copies_values(self):
+        self.assertEqual(e2e.private_error_flags(b"private-key verification failed: connection refused"),
+                         "verification,refused")
+        self.assertEqual(e2e.private_error_flags(b"private-token-and-address"), "unclassified")
+
     def test_traffic_cannot_bypass_the_socks_proxy(self):
         with patch.object(e2e, "run", return_value=e2e.MARKER) as command:
             e2e.traffic(12345)
@@ -76,6 +132,18 @@ class VPNContinuationTests(unittest.TestCase):
         with patch.object(e2e, "run", return_value=b"wrong origin"):
             with self.assertRaises(RuntimeError):
                 e2e.traffic(12345)
+
+    def test_device_subscription_cannot_leave_the_fixture_origin(self):
+        for url in ("https://example.test/sub/private-token",
+                    f"https://test@{e2e.HYBRID_DOMAIN}/sub/private-token",
+                    f"https://{e2e.HYBRID_DOMAIN}/sub/private-token?destination=example.test"):
+            with patch.object(e2e, "build_opener") as opener:
+                with self.assertRaisesRegex(RuntimeError, "isolated HTTPS origin") as caught:
+                    e2e.check_subscription(url, "Hiddify")
+                opener.assert_not_called()
+                self.assertNotIn("private-token", str(caught.exception))
+        self.assertIsNone(e2e.NoRedirect().redirect_request(
+            None, None, 302, "Found", {}, "https://example.test/sub/private-token"))
 
 
 if __name__ == "__main__":

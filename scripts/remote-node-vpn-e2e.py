@@ -4,11 +4,13 @@ Do not print API responses, links, keys, configs, or subprocess diagnostics:
 they contain test credentials. The runner destroys private logs afterwards.
 """
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -16,10 +18,11 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 TARGET = "reality-target.routegate.test"
 BAD_TARGET = "nx.routegate.invalid"
+HYBRID_DOMAIN = "routegate-hybrid-ci.invalid"
 MARKER = b"routegate-real-reality-data-plane\n"
 
 
@@ -66,6 +69,72 @@ def client_config(link):
     }
 
 
+def verify_client_binding(client, active):
+    """Compare private material locally; errors contain only field names."""
+    outbound = client["outbounds"][0]
+    matches = [i for i in active.get("inbounds", [])
+               if i.get("type") == "vless" and i.get("listen_port") == outbound["server_port"]]
+    require(len(matches) == 1, "Applied client binding mismatch: listener")
+    inbound = matches[0]
+    users = [u for u in inbound.get("users", []) if u.get("uuid") == outbound["uuid"]]
+    require(len(users) == 1, "Applied client binding mismatch: UUID")
+    require(users[0].get("flow", "") == outbound.get("flow", ""),
+            "Applied client binding mismatch: flow")
+    tls, peer = inbound.get("tls", {}), outbound["tls"]
+    require(tls.get("enabled") is True and tls.get("server_name") == peer["server_name"],
+            "Applied client binding mismatch: SNI")
+    reality = tls.get("reality", {})
+    require(reality.get("enabled") is True and peer["reality"]["short_id"] in reality.get("short_id", []),
+            "Applied client binding mismatch: short ID")
+    try:
+        private = base64.urlsafe_b64decode(reality["private_key"] + "===")
+        public = base64.urlsafe_b64decode(peer["reality"]["public_key"] + "===")
+        require(len(private) == 32 and len(public) == 32, "Invalid Reality key length")
+        derived = subprocess.run(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                                 input=bytes.fromhex("302e020100300506032b656e04220420") + private,
+                                 capture_output=True, timeout=5, check=False)
+        expected = bytes.fromhex("302a300506032b656e032100") + public
+        require(derived.returncode == 0 and derived.stdout == expected,
+                "Applied client binding mismatch: Reality key pair")
+    except (KeyError, ValueError, OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("Cannot verify applied Reality key pair") from None
+
+
+INSTALL_STAGES = frozenset({
+    "detect_platform", "check_existing_installation", "configure_repository",
+    "refresh_package_index", "install_package", "verify_binary", "verify_service",
+})
+INSTALL_FAILURE_CODES = frozenset({
+    "installation_failed", "unsupported_installation_task", "unsupported_installation_operation",
+    "unsupported_platform", "unsupported_distribution", "unsupported_architecture",
+    "platform_detection_failed", "config_inspection_failed", "repository_configuration_failed",
+    "signing_key_download_failed", "signing_key_download_timeout", "signing_key_conflict",
+    "repository_source_conflict", "package_index_refresh_failed", "package_installation_failed",
+    "pinned_package_unavailable", "package_fetch_failed", "package_dpkg_failed",
+    "service_start_guard_failed", "service_start_guard_cleanup_failed",
+    "package_default_config_cleanup_failed", "service_stop_disable_failed", "service_handoff_failed",
+    "service_not_inactive", "service_not_disabled", "service_handoff_verification_failed",
+    "installed_binary_not_found", "binary_verification_failed", "binary_version_unavailable",
+    "installed_binary_version_mismatch", "service_verification_failed",
+})
+
+
+def installation_failure_diagnostic(job):
+    payload = job.get("resultPayload")
+    stages = payload.get("stages") if isinstance(payload, dict) else None
+    if isinstance(stages, list):
+        for stage in stages[:12]:
+            if not isinstance(stage, dict) or stage.get("status") != "failed":
+                continue
+            name, code = stage.get("stage"), stage.get("code")
+            if isinstance(name, str) and name in INSTALL_STAGES and isinstance(code, str) and code in INSTALL_FAILURE_CODES:
+                return f" (install_stage={name}, install_code={code})"
+    code = job.get("errorMessage")
+    if isinstance(code, str) and code in INSTALL_FAILURE_CODES:
+        return f" (install_code={code})"
+    return " (install_code=unclassified)"
+
+
 class API:
     def __init__(self, manager, token):
         self.manager, self.token = manager, token
@@ -86,21 +155,123 @@ class API:
         require(status == expected, f"API {method} returned HTTP {status}; expected {expected}")
         return json.loads(raw) if raw else {}
 
-    def wait_job(self, path, expected="succeeded", timeout=240):
+    def wait_job(self, path, expected="succeeded", timeout=240, phase="unspecified"):
         deadline = time.monotonic() + timeout
+        last_status = "not_observed"
         while time.monotonic() < deadline:
             job = self.call("GET", path)
-            if job["status"] in ("succeeded", "failed"):
-                require(job["status"] == expected, f"Job ended {job['status']}; expected {expected}")
+            status = job.get("status")
+            # Print only a fixed, non-sensitive status label on timeout.
+            # Never include the job payload, response, IDs or credentials.
+            last_status = status if status in ("pending", "queued", "in_progress", "running",
+                                                "succeeded", "failed") else "unrecognized"
+            if status in ("succeeded", "failed"):
+                if status != expected:
+                    diagnostic = installation_failure_diagnostic(job) if phase == "install" else ""
+                    raise RuntimeError(f"Job ended {status}; expected {expected}{diagnostic}")
                 return job
             time.sleep(1)
-        raise RuntimeError("Agent job exceeded its time budget")
+        # Only allowlisted phase names are emitted; never print journal content.
+        phases = ("witness_before", "witness_unavailable", "witness_ready",
+                  "selected", "validated", "applied", "restart", "healthcheck",
+                  "persistence", "listener", "report")
+        last_phase = "not_observed"
+        try:
+            journal = subprocess.run(
+                ["journalctl", "-u", "routegate-agent.service", "--no-pager",
+                 "--output=cat", "--since=-15min"],
+                capture_output=True, text=True, timeout=8, check=False)
+            if journal.returncode == 0:
+                for line in journal.stdout.splitlines():
+                    if "config apply phase" in line or "runtime mutation preflight" in line:
+                        for phase_name in phases:
+                            if f"phase={phase_name}" in line:
+                                last_phase = phase_name
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        marker = Path("/var/lib/routegate-agent/runtime-mutations/mutation-inflight.json")
+        admission = "intent_present" if marker.exists() else "no_intent_file"
+        # /proc/<pid>/comm contains only a short executable name, never
+        # command-line arguments, environment, URLs, credentials or logs.
+        # Inspect process names only on the disposable CI runner.
+        process_names = set()
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdecimal():
+                continue
+            try:
+                process_names.add((entry / "comm").read_text().strip())
+            except (OSError, UnicodeError):
+                continue
+        package_manager = "running" if process_names.intersection(
+            {"apt-get", "apt", "dpkg", "dpkg-deb", "gpgv"}) else "not_observed"
+        agent = subprocess.run(
+            ["systemctl", "is-active", "--quiet", "routegate-agent.service"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            check=False)
+        agent_service = "active" if agent.returncode == 0 else "not_active"
+        binary = "present" if Path("/usr/bin/sing-box").is_file() else "absent"
+        source = "present" if Path("/etc/apt/sources.list.d/sagernet.sources").is_file() else "absent"
+        raise RuntimeError(
+            f"Agent job exceeded its time budget (phase={phase}, last_agent_phase={last_phase}, status={last_status}, "
+            f"admission={admission}, package_manager={package_manager}, "
+            f"agent_service={agent_service}, sing_box_binary={binary}, "
+            f"repository_source={source})")
 
 
 def run(*args):
-    result = subprocess.run(args, capture_output=True, timeout=30, check=False)
-    require(result.returncode == 0, "Local command failed (private diagnostics suppressed)")
+    # Fixed labels only: argv, stdout and stderr can contain credentials.
+    phase = {("openssl", "req"): "tls_fixture",
+             ("systemctl", "show"): "runtime_state",
+             ("sing-box", "check"): "client_config_check",
+             ("curl", "--fail"): "reality_traffic"}.get(tuple(args[:2]), "local_command")
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Local command timed out (phase={phase}, budget=30s)") from None
+    require(result.returncode == 0,
+            f"Local command failed (phase={phase}, exit_code={result.returncode}; private diagnostics suppressed)")
     return result.stdout
+
+
+
+def private_error_flags(data):
+    """Return only fixed categories; never copy text from private logs."""
+    text = data.decode("utf-8", errors="replace").lower()
+    patterns = {"verification": "verif", "certificate": "certificate",
+                "handshake": "handshake", "refused": "connection refused",
+                "reset": "connection reset", "timeout": "timeout",
+                "eof": "eof", "permission": "permission denied",
+                "unreachable": "unreachable", "unsupported": "unsupported",
+                "invalid": "invalid", "missing": "not found",
+                "invalid_reality": "processed invalid connection",
+                "target_dial": "failed to dial dest", "tls_record": "first record",
+                "key_share": "key share", "cipher": "shared cipher",
+                "user": "unknown user", "flow": "flow", "blocked": "reject"}
+    return ",".join(label for label, needle in patterns.items() if needle in text) or "unclassified"
+
+
+def traffic_diagnostics(work, client):
+    try:
+        version = subprocess.run(["sing-box", "version"], capture_output=True, timeout=5, check=False)
+        match = re.search(rb"sing-box version ([0-9]+\.[0-9]+\.[0-9]+)", version.stdout)
+        runtime_version = match.group(1).decode("ascii") if match else "unknown"
+    except (OSError, subprocess.TimeoutExpired):
+        runtime_version = "unknown"
+    flags = {}
+    for name, path in {"vpn-client": work / "vpn-client.log",
+                       "reality-target": work / "reality-target.log",
+                       "server": Path("/var/lib/sing-box/routegate-presence.log")}.items():
+        try:
+            with path.open("rb") as log:
+                log.seek(0, 2)
+                log.seek(max(0, log.tell() - 65536))
+                flags[name] = private_error_flags(log.read(65536))
+        except OSError:
+            flags[name] = "unavailable"
+    alive = "yes" if client.poll() is None else "no"
+    return (f"sing_box={runtime_version}, client_alive={alive}, "
+            f"client_flags={flags['vpn-client']}, target_flags={flags['reality-target']}, "
+            f"server_flags={flags['server']}")
 
 
 def stop(process):
@@ -145,50 +316,171 @@ class Origin(BaseHTTPRequestHandler):
         pass
 
 
-def traffic(port):
+def traffic(port, proxy_port=10808):
     body = run("curl", "--fail", "--silent", "--show-error", "--max-time", "15",
-               "--noproxy", "", "--socks5-hostname", "127.0.0.1:10808",
+               "--noproxy", "", "--socks5-hostname", f"127.0.0.1:{proxy_port}",
                f"http://127.0.0.1:{port}/through-reality")
     require(body == MARKER, "VPN traffic did not reach the isolated origin")
 
 
-def exercise(work, manager):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def check_subscription(url, user_agent, link=None):
+    parsed = urlsplit(url)
+    require(parsed.scheme == "https" and parsed.netloc == HYBRID_DOMAIN
+            and re.fullmatch(r"/sub/[A-Za-z0-9_-]+", parsed.path)
+            and not parsed.query and not parsed.fragment,
+            "Device subscription is outside the isolated HTTPS origin")
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    request = Request(url, headers={"User-Agent": user_agent})
+    try:
+        try:
+            response = opener.open(request, timeout=15)
+        except HTTPError as error:
+            response = error
+        with response:
+            status = response.code
+            headers = response.headers
+            body = response.read(16385)
+    except (URLError, OSError):
+        raise RuntimeError("Local HTTPS subscription request failed") from None
+    require(len(body) <= 16384, "Device subscription response exceeds test budget")
+    expected = 503 if link is None else 200
+    require(status == expected, f"Device subscription HTTP {status}; expected {expected}")
+    require(headers.get_all("Referrer-Policy") == ["no-referrer"],
+            "Device subscription referrer policy is missing or duplicated")
+    if link is None:
+        require(b"vless://" not in body.lower(), "Unapplied subscription contains a VLESS profile")
+        return
+    require(headers.get("Cache-Control") == "no-store, max-age=0"
+            and headers.get("X-RouteGate-Delivery-Format") == "base64"
+            and headers.get("X-RouteGate-Protocols") == "vless",
+            "Applied subscription headers do not match the portable VLESS contract")
+    try:
+        profile = base64.b64decode(body, validate=True).decode("utf-8").strip()
+    except ValueError:
+        raise RuntimeError("Device subscription is not valid UTF-8 Base64") from None
+    require(profile == link, "Device subscription differs from the last applied profile")
+
+
+def setup_target(stack, work, hybrid):
+    # Hosts entry exists only on the disposable runner, never on a node.
+    with open("/etc/hosts", "a", encoding="utf-8") as hosts:
+        hosts.write(f"\n127.0.0.1 {TARGET}\n")
+    cert, key = work / "reality.crt", work / "reality.key"
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", f"/CN={TARGET}", "-addext", f"subjectAltName=DNS:{TARGET}",
+        "-keyout", str(key), "-out", str(cert))
+    if hybrid:
+        # Hybrid already has a real nginx admin listener on TCP 443.
+        site = Path("/etc/nginx/sites-enabled/routegate-reality-ci")
+        with site.open("x", encoding="utf-8") as config:
+            config.write(
+                f"server {{\n"
+                f"    listen 443 ssl;\n"
+                f"    server_name {TARGET};\n"
+                f"    ssl_certificate {cert};\n"
+                f"    ssl_certificate_key {key};\n"
+                f"    location / {{ return 204; }}\n"
+                f"}}\n"
+            )
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+        run("curl", "--fail", "--silent", "--show-error", "--max-time", "10",
+            "--retry", "5", "--retry-delay", "1", "--retry-max-time", "8",
+            "--retry-all-errors", "--noproxy", "*", "--resolve", f"{TARGET}:443:127.0.0.1",
+            "--cacert", str(cert), f"https://{TARGET}/")
+        return
+    tls_log = stack.enter_context(open(work / "reality-target.log", "wb"))
+    tls = subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:443",
+                            "-cert", str(cert), "-key", str(key), "-tls1_3", "-www"],
+                           stdout=tls_log, stderr=tls_log)
+    stack.callback(stop, tls)
+    wait_listener(443, tls)
+
+
+def exercise(work, manager, hybrid=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
     os.umask(0o077)
+    if hybrid:
+        require(work.parent == Path("/home/runner/work/_temp")
+                and re.fullmatch(r"routegate-hybrid\.[A-Za-z0-9]+", work.name)
+                and not work.is_symlink(),
+                "Hybrid acceptance requires the disposable installer workspace")
     api = API(manager, (work / "admin.token").read_text().strip())
     server = (work / "server.id").read_text().strip()
     base = "/api/v1/servers/" + server
+    if hybrid:
+        require(api.call("GET", base).get("deploymentRole") == "hybrid",
+                "Installed server is not Hybrid")
+        require(not Path("/etc/sing-box/config.json").exists(),
+                "Hybrid runner already has a VPN runtime configuration")
+        api.call("PATCH", base, {"publicIp": "127.0.0.1"})
     with ExitStack() as stack:
-        # Hosts entry exists only on the disposable runner, never on a node.
-        with open("/etc/hosts", "a", encoding="utf-8") as hosts:
-            hosts.write(f"\n127.0.0.1 {TARGET}\n")
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", f"/CN={TARGET}", "-addext", f"subjectAltName=DNS:{TARGET}",
-            "-keyout", str(work / "reality.key"), "-out", str(work / "reality.crt"))
-        tls_log = stack.enter_context(open(work / "reality-target.log", "wb"))
-        tls = subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:443",
-                                "-cert", str(work / "reality.crt"),
-                                "-key", str(work / "reality.key"), "-tls1_3", "-www"],
-                               stdout=tls_log, stderr=tls_log)
-        stack.callback(stop, tls)
-        wait_listener(443, tls)
+        setup_target(stack, work, hybrid)
         origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
         stack.callback(origin.server_close)
         thread = threading.Thread(target=origin.serve_forever, daemon=True)
         thread.start()
         stack.callback(origin.shutdown)
 
+        # Capture only a systemd monotonic timestamp; no logs or unit metadata.
+        # A changed timestamp proves the Agent service restarted during install.
+        def agent_activation():
+            result = subprocess.run(
+                ["systemctl", "show", "--value", "--property=ActiveEnterTimestampMonotonic",
+                 "routegate-agent.service"],
+                capture_output=True, text=True, timeout=5, check=False)
+            value = result.stdout.strip()
+            return value if result.returncode == 0 and value.isdecimal() else None
+
+        agent_started_before = agent_activation()
         print("[remote-vpn-e2e] Installing sing-box through the registered Agent.", flush=True)
         install = api.call("POST", base + "/vpn-core/installations",
                            {"operation": "install_sing_box"}, expected=202)
-        api.wait_job(base + "/vpn-core/installations/" + install["job"]["id"], timeout=660)
-        api.call("POST", base + "/protocol-settings/recommended", {"serverName": TARGET})
+        try:
+            api.wait_job(base + "/vpn-core/installations/" + install["job"]["id"], timeout=660, phase="install")
+        except RuntimeError as error:
+            agent_started_after = agent_activation()
+            if agent_started_before is None or agent_started_after is None:
+                restart = "unknown"
+            elif agent_started_before != agent_started_after:
+                restart = "yes"
+            else:
+                restart = "no"
+            raise RuntimeError(f"{error} (agent_restarted={restart})") from None
+        # Manager reports success before the Agent receives the response
+        # and releases its local lease. Wait for that separate boundary.
+        install_intent = Path("/var/lib/routegate-agent/runtime-mutations/mutation-inflight.json")
+        release_deadline = time.monotonic() + 10
+        while os.path.lexists(install_intent) and time.monotonic() < release_deadline:
+            time.sleep(0.1)
+        require(not os.path.lexists(install_intent),
+                "Successful VPN Core installation retained runtime mutation intent")
+        print("[remote-vpn-e2e] sing-box installation completed; admission released.", flush=True)
+        recommended = api.call("POST", base + "/protocol-settings/recommended", {"serverName": TARGET})
+        if hybrid:
+            require(recommended.get("vless", {}).get("port") == 8443,
+                    "Hybrid recommended VLESS port conflicts with nginx HTTPS")
         account = api.call("POST", "/api/v1/vpn-accounts",
                            {"displayName": "Reality E2E", "serverId": server}, expected=201)
         account_base = "/api/v1/vpn-accounts/" + account["id"]
         api.call("POST", account_base + "/activate", {})
         api.call("GET", account_base + "/client-connection", expected=409)
+        subscriptions = {}
+        if hybrid:
+            for client, platform in (("Hiddify", "ios"), ("v2rayNG", "android")):
+                device = api.call("POST", account_base + "/devices", {
+                    "name": f"CI {client}", "clientType": client.lower(), "deviceType": platform,
+                }, expected=201)
+                subscriptions[client] = device["subscriptionUrl"]
+                check_subscription(subscriptions[client], client)
+            require(len(set(subscriptions.values())) == len(subscriptions),
+                    "Hybrid devices received the same subscription bearer")
 
         def render_apply(expected):
             rendered = api.call("POST", base + "/config/render", {}, expected=201)
@@ -196,7 +488,8 @@ def exercise(work, manager):
             checked = api.call("POST", base + "/config/versions/" + version + "/validate", {})
             require(checked["validationResult"]["valid"], "Manager validation rejected test config")
             submitted = api.call("POST", base + "/config/versions/" + version + "/apply", {}, expected=202)
-            job = api.wait_job(base + "/config/apply-jobs/" + submitted["job"]["id"], expected)
+            print("[remote-vpn-e2e] Awaiting config apply result.", flush=True)
+            job = api.wait_job(base + "/config/apply-jobs/" + submitted["job"]["id"], expected, phase="config_apply")
             return job
 
         render_apply("succeeded")
@@ -204,6 +497,11 @@ def exercise(work, manager):
         config = client_config(link)
         require(config["outbounds"][0]["tls"]["server_name"] == TARGET,
                 "Served Reality name differs from the applied fixture")
+        active_config = json.loads(Path("/etc/sing-box/config.json").read_text())
+        verify_client_binding(config, active_config)
+        for client_name, url in subscriptions.items():
+            check_subscription(url, client_name, link)
+        print("[remote-vpn-e2e] Served client matches applied UUID, flow, SNI, short ID, port and derived Reality public key.", flush=True)
         client_path = work / "vpn-client.json"
         client_path.write_text(json.dumps(config))
         run("sing-box", "check", "-c", str(client_path))
@@ -212,7 +510,11 @@ def exercise(work, manager):
                                   stdout=client_log, stderr=client_log)
         stack.callback(stop, client)
         wait_listener(10808, client)
-        traffic(origin.server_port)
+        try:
+            traffic(origin.server_port)
+        except RuntimeError as error:
+            diagnostic = traffic_diagnostics(work, client)
+            raise RuntimeError(f"{error} ({diagnostic})") from None
         before_hash, before_state = active_hash(), service_state()
         print("[remote-vpn-e2e] Real SOCKS -> VLESS/Reality -> origin traffic passed.", flush=True)
 
@@ -231,15 +533,39 @@ def exercise(work, manager):
         traffic(origin.server_port)
         api.call("PATCH", base + "/protocol-settings", {"realityServerName": TARGET})
         print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
+        if hybrid:
+            for client_name, url in subscriptions.items():
+                check_subscription(url, client_name, link)
+            run("systemctl", "restart", "sing-box")
+            run("systemctl", "is-active", "sing-box")
+            run("curl", "--fail", "--silent", "--show-error", "--max-time", "10",
+                "--noproxy", "*", f"https://{HYBRID_DOMAIN}/api/admin/health")
+            # Type=simple can report active before sing-box accepts a new
+            # client connection, so wait for the actual tunnel to carry data.
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    traffic(origin.server_port)
+                    break
+                except RuntimeError as error:
+                    if time.monotonic() >= deadline:
+                        diagnostic = traffic_diagnostics(work, client)
+                        raise RuntimeError(f"VPN did not recover after restart: {error} ({diagnostic})") from None
+                    time.sleep(1)
+            require(active_hash() == before_hash, "Runtime restart altered the applied configuration")
+            for client_name, url in subscriptions.items():
+                check_subscription(url, client_name, link)
+            print("[hybrid-vpn-e2e] Admin HTTPS, both device subscriptions and VPN traffic passed after sing-box restart.", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--manager", required=True)
+    parser.add_argument("--hybrid", action="store_true")
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager)
+        exercise(args.work_dir, args.manager, args.hybrid)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)

@@ -17,6 +17,7 @@ import (
 	"github.com/ikaevus/routegate/backend/internal/maintenance"
 	"github.com/ikaevus/routegate/backend/internal/nodegroups"
 	"github.com/ikaevus/routegate/backend/internal/portal"
+	"github.com/ikaevus/routegate/backend/internal/revocations"
 	"github.com/ikaevus/routegate/backend/internal/roles"
 	"github.com/ikaevus/routegate/backend/internal/routingprofiles"
 	"github.com/ikaevus/routegate/backend/internal/servers"
@@ -28,7 +29,7 @@ import (
 	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
 )
 
-func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) stdhttp.Handler {
+func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, exchange agents.RemovalTransport) stdhttp.Handler {
 	mux := stdhttp.NewServeMux()
 
 	healthHandler := health.NewHandler(logger)
@@ -215,8 +216,13 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) stdht
 	mux.Handle("POST /api/v1/system/maintenance/plans/{plan_id}/execute", authn(auth.RequirePermission("system:manage")(stdhttp.HandlerFunc(maintenanceHandler.Execute))))
 	mux.HandleFunc("POST /api/v1/agent/register", agentsHandler.Register)
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", agentsHandler.Heartbeat)
+	if exchange != nil {
+		agentsHandler.MountHeldRemoval(mux, exchange)
+		revocations.MountOperatorRoutes(mux, authn, revocations.NewService(pool))
+	}
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", agentsHandler.NextTask)
 	mux.HandleFunc("POST /api/v1/agent/tasks/{job_id}/result", agentsHandler.CompleteTask)
+	mux.HandleFunc("POST /api/v1/agent/tasks/{job_id}/result/verify", agentsHandler.VerifyTaskResult)
 	mux.HandleFunc("POST /api/v1/agent/traffic-usage", trafficHandler.ReportUsage)
 	mux.HandleFunc("POST /api/v1/agent/traffic-batches", trafficHandler.ReportUsage)
 	mux.HandleFunc("POST /api/v1/agent/traffic-reports", trafficHandler.ReportUsage)

@@ -30,6 +30,17 @@
 
 .vpn-account-management-detail-stack:focus { outline: none; }
 
+.credential-revocation-consent {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.credential-revocation-details dd {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
 @container (min-width: 1200px) {
   .vpn-account-management-layout {
     grid-template-columns: minmax(560px, 0.95fr) minmax(620px, 1.35fr);
