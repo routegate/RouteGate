@@ -23,7 +23,7 @@ const (
 	trustedManifestToolPath  = "/usr/local/lib/routegate/update/release_manifest.py"
 	trustedGHVerifierPath    = "/usr/local/lib/routegate/verifier/gh"
 	trustedGHMetadataPath    = "/usr/local/lib/routegate/verifier/runtime.env"
-	officialReleaseAssetBase = "https://github.com/ikaevus/RouteGate/releases/download"
+	officialReleaseAssetBase = "https://github.com/" + officialReleaseRepository + "/releases/download"
 
 	maxSmallReleaseAssetBytes        int64 = 1 << 20
 	maxAttestationBundleBytes        int64 = 16 << 20

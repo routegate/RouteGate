@@ -51,8 +51,8 @@ Backups and apply steps use explicit error propagation instead of depending on B
 
 It does not accept caller-controlled trust roots. The following policy is compiled into the script:
 
-- repository: `ikaevus/RouteGate`;
-- signer workflow: `ikaevus/RouteGate/.github/workflows/release.yml`;
+- repository: `routegate/RouteGate`;
+- signer workflow: `routegate/RouteGate/.github/workflows/release.yml`;
 - attestation predicate: `https://slsa.dev/provenance/v1`.
 
 The caller supplies only local release material:

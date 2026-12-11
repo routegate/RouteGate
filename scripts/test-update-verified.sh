@@ -388,8 +388,8 @@ test_verified_handoff() {
   [[ ! -s "$PATH_GH_LOG" ]] || fail "verified gate executed gh from PATH"
   [[ $(wc -l <"$TRANSACTION_LOG") -eq 1 ]] || fail "expected exactly one host transaction"
 
-  assert_contains "$GH_LOG" $'--repo\tikaevus/RouteGate'
-  assert_contains "$GH_LOG" $'--signer-workflow\tikaevus/RouteGate/.github/workflows/release.yml'
+  assert_contains "$GH_LOG" $'--repo\troutegate/RouteGate'
+  assert_contains "$GH_LOG" $'--signer-workflow\troutegate/RouteGate/.github/workflows/release.yml'
   assert_contains "$GH_LOG" $'--predicate-type\thttps://slsa.dev/provenance/v1'
   assert_contains "$GH_LOG" "release-manifest.attestation.json"
   assert_contains "$GH_LOG" "release-bundles.attestation.json"
