@@ -67,7 +67,6 @@ function routePath(from: { x: number; y: number }, to: { x: number; y: number })
 
 function HeroMapPreview({ locale }: { locale: Locale }) {
   const isEnglish = locale === 'en'
-  const [paused, setPaused] = useState(false)
   const nodes = [
     { name: 'New York', longitude: -74.0060, latitude: 40.7128, hub: true },
     { name: 'Frankfurt', longitude: 8.6821, latitude: 50.1109 },
@@ -99,7 +98,7 @@ function HeroMapPreview({ locale }: { locale: Locale }) {
     <div className="hero-map-preview-wrap">
       <div
         className="hero-map-preview"
-        role="group"
+        role="img"
         aria-label={isEnglish
           ? 'Illustrative RouteGate product preview centered on a world map of managed VPN nodes'
           : 'Иллюстративный предпросмотр RouteGate с картой управляемых VPN-узлов'}
@@ -130,37 +129,11 @@ function HeroMapPreview({ locale }: { locale: Locale }) {
             <span className="hero-map-preview__online"><i />6 / 6</span>
           </div>
 
-          <div className="hero-map-canvas" data-paused={paused}>
+          <div className="hero-map-canvas">
             <img src={assetUrl('world-map-natural-earth.svg')} alt="" />
             <svg className="hero-map-links" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-              {routes.map((path, index) => (
-                <g key={path}>
-                  <path d={path} />
-                  <ellipse
-                    className="hero-map-packet"
-                    rx=".36"
-                    ry=".66"
-                    style={{
-                      offsetPath: `path('${path}')`,
-                      animationDuration: `${2.8 + index * .45}s`,
-                      animationDelay: `-${.4 + index * .81}s`,
-                    }}
-                  />
-                </g>
-              ))}
+              {routes.map((path, index) => <path d={path} key={index} />)}
             </svg>
-            <button
-              className="hero-map-playback"
-              type="button"
-              onClick={() => setPaused(value => !value)}
-              aria-label={isEnglish
-                ? (paused ? 'Resume traffic animation' : 'Pause traffic animation')
-                : (paused ? 'Продолжить анимацию трафика' : 'Приостановить анимацию трафика')}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                <path d={paused ? 'M4 2 L14 8 L4 14 Z' : 'M3 2h4v12H3z M9 2h4v12H9z'} />
-              </svg>
-            </button>
             {nodes.map(node => (
               <span
                 className={`hero-map-node${node.hub ? ' is-hub' : ''}`}
