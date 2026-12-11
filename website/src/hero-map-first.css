@@ -275,14 +275,15 @@
 .hero-map-links path {
   fill: none;
   stroke: #5fa8ff;
-  stroke-width: .34;
-  stroke-opacity: .42;
+  stroke-width: 1.35;
+  stroke-opacity: .68;
   stroke-linecap: round;
-  stroke-dasharray: 2.1 1.8;
+  stroke-dasharray: 3 33;
   vector-effect: non-scaling-stroke;
-  animation: routegate-map-flow 8s linear infinite;
+  animation: routegate-map-flow 2.4s linear infinite;
 }
 
+.hero-map-links path:nth-child(even) { animation-direction: reverse; }
 .hero-map-links path:nth-child(2) { animation-delay: -1.5s; }
 .hero-map-links path:nth-child(3) { animation-delay: -3s; }
 .hero-map-links path:nth-child(4) { animation-delay: -4.5s; }
@@ -430,7 +431,7 @@
 }
 
 @keyframes routegate-map-flow {
-  to { stroke-dashoffset: -24; }
+  to { stroke-dashoffset: -36; }
 }
 
 @keyframes routegate-node-pulse {
@@ -561,6 +562,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hero-map-links path {
+    stroke-dasharray: none;
+    stroke-width: .65;
+  }
+
   .hero-map-links path,
   .hero-map-node > i::after {
     animation: none;
