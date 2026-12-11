@@ -275,18 +275,52 @@
 .hero-map-links path {
   fill: none;
   stroke: #5fa8ff;
-  stroke-width: .34;
-  stroke-opacity: .42;
-  stroke-linecap: round;
-  stroke-dasharray: 2.1 1.8;
+  stroke-width: 1;
+  stroke-opacity: .54;
   vector-effect: non-scaling-stroke;
-  animation: routegate-map-flow 8s linear infinite;
 }
 
-.hero-map-links path:nth-child(2) { animation-delay: -1.5s; }
-.hero-map-links path:nth-child(3) { animation-delay: -3s; }
-.hero-map-links path:nth-child(4) { animation-delay: -4.5s; }
-.hero-map-links path:nth-child(5) { animation-delay: -6s; }
+.hero-map-packet {
+  fill: #cbfaff;
+  stroke: #38bdf8;
+  stroke-width: .24;
+  offset-rotate: 0deg;
+  filter: drop-shadow(0 0 .55px #38bdf8);
+  animation: routegate-map-flow linear infinite;
+}
+
+.hero-map-links g:nth-child(even) .hero-map-packet {
+  animation-direction: reverse;
+  fill: #adffeb;
+  stroke: #34d399;
+}
+
+.hero-map-playback {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  color: #bfdbfe;
+  background: #091728;
+  border: 1px solid #334963;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.hero-map-playback:is(:hover, :focus-visible) {
+  color: white;
+  border-color: #60a5fa;
+}
+
+.hero-map-canvas[data-paused="true"] .hero-map-packet,
+.hero-map-canvas[data-paused="true"] .hero-map-node > i::after {
+  animation-play-state: paused;
+}
 
 .hero-map-node {
   position: absolute;
@@ -430,7 +464,7 @@
 }
 
 @keyframes routegate-map-flow {
-  to { stroke-dashoffset: -24; }
+  to { offset-distance: 100%; }
 }
 
 @keyframes routegate-node-pulse {
@@ -561,7 +595,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero-map-links path,
+  .hero-map-playback,
+  .hero-map-packet {
+    display: none;
+  }
+
   .hero-map-node > i::after {
     animation: none;
   }
