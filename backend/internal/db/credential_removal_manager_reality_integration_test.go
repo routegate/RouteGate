@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -109,12 +110,12 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	coordinatorDSN := *runtimeDSN
 	coordinatorCfg := coordinatorPool.Config().ConnConfig
 	coordinatorDSN.User = url.UserPassword(coordinatorCfg.User, coordinatorCfg.Password)
-	runCoordinator := func(action string, payload, receipt any) error {
+	runCoordinatorCommand := func(action string, payload, receipt any, extra ...string) error {
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return err
 		}
-		cmd := exec.CommandContext(f.ctx, coordinatorBinary, "held-coordinator", action)
+		cmd := exec.CommandContext(f.ctx, coordinatorBinary, append([]string{"held-coordinator", action}, extra...)...)
 		cmd.Env = []string{
 			"ROUTEGATE_HELD_COORDINATOR_DATABASE_URL=" + coordinatorDSN.String(),
 			"ROUTEGATE_HELD_COORDINATOR_AUDIENCE=" + decision.Audience,
@@ -127,6 +128,12 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 			return err
 		}
 		return json.Unmarshal(out, receipt)
+	}
+	runCoordinator := func(action string, payload, receipt any) error {
+		return runCoordinatorCommand(action, payload, receipt)
+	}
+	exportChallenge := func(challenge *revocations.RemovalTrafficChallenge) error {
+		return runCoordinatorCommand("export-traffic-challenge", nil, challenge, decision.OperationID)
 	}
 	var baseline json.RawMessage
 	var publicKey string
@@ -146,6 +153,10 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err := runCoordinator("issue", map[string]any{"decision": decision, "signature": ed25519.Sign(private, message)}, &receipt); err != nil ||
 		receipt.JobID != decision.ApplyJobID || receipt.VersionID != decision.CandidateVersionID {
 		t.Fatal("Coordinator command did not issue the expected held job", err)
+	}
+	var challenge revocations.RemovalTrafficChallenge
+	if err := exportChallenge(&challenge); err == nil {
+		t.Fatal("Coordinator exported a challenge before Agent evidence was committed")
 	}
 	exchangePool := heldTestLogin(t, f.ctx, admin, adminDSN, "rg140_test_agent_exchange",
 		provisionRealityLogin(f.ctx, migrator, adminDSN, "--create-held-exchange-role", "--held-exchange-manager-role", runtimeUser))
@@ -302,6 +313,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1", "SSL_CERT_FILE="+certFile)
 	child.Stdin = bytes.NewReader(wire)
 	out, err := child.CombinedOutput()
+	observedAt := time.Now().UTC()
 	t.Logf("Runner requests: heartbeat=%d generic=%d claim=%d result=%d", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
 	if err != nil {
 		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
@@ -326,7 +338,48 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	// Sign only after the child verified real session termination, cached UUID
 	// refusal and survivor traffic. This remains an isolated verifier fixture.
-	proof, signature := checkRemovalTerminalEvidence(t, f, revocations.NewService(coordinatorPool), decision.Audience, private, verifierPrivate, verifier)
+	reference := checkRemovalTerminalEvidence(t, f, revocations.NewService(coordinatorPool), decision.Audience, private, verifierPrivate, verifier)
+	if err := exportChallenge(&challenge); err != nil ||
+		challenge.Audience != decision.Audience || challenge.AccountID != decision.AccountID ||
+		challenge.ServerID != decision.ServerID || challenge.AgentReportDigest != reference.AgentReportDigest {
+		t.Fatal("Coordinator did not export the bound Agent result", err)
+	}
+	keyData, err := x509.MarshalPKCS8PrivateKey(verifierPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "traffic-verifier.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyData}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	challengeJSON, err := json.Marshal(challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSigner := func(timestamp time.Time, flags ...string) ([]byte, error) {
+		args := []string{"held-sign-traffic", "--key", keyPath, "--audience", decision.Audience,
+			"--operation", decision.OperationID, "--account", decision.AccountID, "--server", decision.ServerID,
+			"--observed-at", timestamp.Format(time.RFC3339Nano), "--old-session-terminated",
+			"--continuity", revocations.RemovalRemainingAccountReconnected}
+		cmd := exec.CommandContext(f.ctx, coordinatorBinary, append(args, flags...)...)
+		cmd.Env = []string{}
+		cmd.Stdin = bytes.NewReader(challengeJSON)
+		return cmd.Output()
+	}
+	if wire, err := runSigner(observedAt); err == nil || len(wire) != 0 {
+		t.Fatal("signer accepted missing cached credential observation")
+	}
+	if wire, err := runSigner(challenge.ResultReceivedAt.Add(-time.Second), "--cached-credential-rejected"); err == nil || len(wire) != 0 {
+		t.Fatal("signer accepted observation before Agent result")
+	}
+	signedJSON, err := runSigner(observedAt, "--cached-credential-rejected")
+	if err != nil {
+		t.Fatal("offline verifier refused independently observed traffic", err)
+	}
+	var signed revocations.SignedRemovalTrafficProof
+	if err := json.Unmarshal(signedJSON, &signed); err != nil {
+		t.Fatal(err)
+	}
 	var retained bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
  AND s.active_config_version_id=r.baseline_version_id
@@ -339,11 +392,14 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	confirm := func() (time.Time, error) {
 		var confirmedAt time.Time
-		err := runCoordinator("confirm", map[string]any{"proof": proof, "signature": signature}, &confirmedAt)
+		err := runCoordinator("confirm", signed, &confirmedAt)
 		return confirmedAt, err
 	}
-	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, proof, signature, token, confirm)
+	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, signed.Proof, signed.Signature, token, confirm)
 	checkOperatorStatus("confirmed")
+	if err := exportChallenge(&challenge); err == nil {
+		t.Fatal("Coordinator exported a new challenge after terminal confirmation")
+	}
 }
 
 func startHeldRealityManager(t *testing.T, ctx context.Context, binary, addr, runtimeURL, exchangeURL, publicURL string) {
@@ -446,7 +502,7 @@ func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
 	}
 }
 
-func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, verifierService *revocations.Service, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
+func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, verifierService *revocations.Service, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) revocations.RemovalVerificationProof {
 	t.Helper()
 	var report []byte
 	var now time.Time
@@ -519,7 +575,7 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 			}
 		})
 	}
-	return proof, sign(proof, private)
+	return proof
 }
 
 func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, exchange agents.RemovalTransport, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string, confirm func() (time.Time, error)) {

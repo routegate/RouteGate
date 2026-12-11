@@ -50,7 +50,7 @@ func runHeldSignDispatch(args []string, input io.Reader, output io.Writer) error
 	if err := decodeHeldJSON(body, &draft); err != nil {
 		return err
 	}
-	key, err := readHeldDispatchKey(*keyPath)
+	key, err := readHeldSigningKey(*keyPath)
 	if err != nil {
 		return err
 	}
@@ -62,8 +62,8 @@ func runHeldSignDispatch(args []string, input io.Reader, output io.Writer) error
 	return json.NewEncoder(output).Encode(request)
 }
 
-func readHeldDispatchKey(path string) (ed25519.PrivateKey, error) {
-	invalidKey := errors.New("dispatch key must be an owner-only regular Ed25519 PKCS#8 PEM file")
+func readHeldSigningKey(path string) (ed25519.PrivateKey, error) {
+	invalidKey := errors.New("signing key must be an owner-only regular Ed25519 PKCS#8 PEM file")
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, invalidKey

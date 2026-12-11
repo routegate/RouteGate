@@ -18,14 +18,7 @@ import (
 )
 
 func runHeldCoordinator(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
-	if len(args) != 1 || (args[0] != "issue" && args[0] != "approve-recovery" && args[0] != "confirm") {
-		return errors.New("usage: routegate-manager held-coordinator {issue|approve-recovery|confirm}")
-	}
-	body, err := readHeldInput(input)
-	if err != nil {
-		return err
-	}
-	write, err := decodeHeldSubmission(args[0], body)
+	perform, err := parseHeldCoordinatorCommand(args, input)
 	if err != nil {
 		return err
 	}
@@ -65,7 +58,7 @@ func runHeldCoordinator(ctx context.Context, args []string, input io.Reader, out
 	if err != nil {
 		return errors.New("invalid Coordinator trust configuration")
 	}
-	receipt, err := write(ctx, coordinator)
+	receipt, err := perform(ctx, coordinator)
 	if err != nil {
 		return errors.New("Coordinator operation refused or its outcome is unconfirmed")
 	}
@@ -75,9 +68,25 @@ func runHeldCoordinator(ctx context.Context, args []string, input io.Reader, out
 	return nil
 }
 
-type heldSubmission func(context.Context, *revocations.HeldRemovalCoordinator) (any, error)
+type heldCoordinatorAction func(context.Context, *revocations.HeldRemovalCoordinator) (any, error)
 
-func decodeHeldSubmission(action string, body []byte) (heldSubmission, error) {
+func parseHeldCoordinatorCommand(args []string, input io.Reader) (heldCoordinatorAction, error) {
+	if len(args) == 2 && args[0] == "export-traffic-challenge" {
+		return func(ctx context.Context, c *revocations.HeldRemovalCoordinator) (any, error) {
+			return c.ExportRemovalTrafficChallenge(ctx, args[1])
+		}, nil
+	}
+	if len(args) != 1 || (args[0] != "issue" && args[0] != "approve-recovery" && args[0] != "confirm") {
+		return nil, errors.New("usage: routegate-manager held-coordinator {issue|approve-recovery|confirm|export-traffic-challenge OPERATION}")
+	}
+	body, err := readHeldInput(input)
+	if err != nil {
+		return nil, err
+	}
+	return decodeHeldSubmission(args[0], body)
+}
+
+func decodeHeldSubmission(action string, body []byte) (heldCoordinatorAction, error) {
 	switch action {
 	case "issue":
 		var request revocations.SignedRemovalDispatch
@@ -99,10 +108,7 @@ func decodeHeldSubmission(action string, body []byte) (heldSubmission, error) {
 			return c.SubmitRemovalRecoveryApproval(ctx, request.Decision, request.Signature)
 		}, nil
 	case "confirm":
-		var request struct {
-			Proof     revocations.RemovalVerificationProof `json:"proof"`
-			Signature []byte                               `json:"signature"`
-		}
+		var request revocations.SignedRemovalTrafficProof
 		if err := decodeHeldJSON(body, &request); err != nil {
 			return nil, err
 		}

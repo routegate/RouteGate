@@ -17,14 +17,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if len(os.Args) > 1 && (os.Args[1] == "held-coordinator" || os.Args[1] == "held-sign-dispatch") {
-		var err error
-		if os.Args[1] == "held-coordinator" {
-			err = runHeldCoordinator(ctx, os.Args[2:], os.Stdin, os.Stdout)
-		} else {
-			err = runHeldSignDispatch(os.Args[2:], os.Stdin, os.Stdout)
+	var localCommand func() error
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "held-coordinator":
+			localCommand = func() error { return runHeldCoordinator(ctx, os.Args[2:], os.Stdin, os.Stdout) }
+		case "held-sign-dispatch":
+			localCommand = func() error { return runHeldSignDispatch(os.Args[2:], os.Stdin, os.Stdout) }
+		case "held-sign-traffic":
+			localCommand = func() error { return runHeldSignTraffic(os.Args[2:], os.Stdin, os.Stdout) }
 		}
-		if err != nil {
+	}
+	if localCommand != nil {
+		if err := localCommand(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

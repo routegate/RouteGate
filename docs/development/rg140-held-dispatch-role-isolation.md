@@ -145,6 +145,48 @@ separate Coordinator role using `held-coordinator issue`. Staging alone
 creates no Agent job. CI exercises the handoff from Manager's HTTPS API
 through the local signer to the restricted Coordinator command.
 
+### Independent traffic verification
+
+Before issuing the job, the independent verifier opens and holds a working
+target VPN session and retains the target's existing client configuration.
+After the Agent result arrives, the Coordinator exports its signed-proof
+inputs. The export contains the exact report digest, target IDs, result
+receipt time, expected continuity check and pinned verifier key hash.
+
+```sh
+umask 077
+routegate-manager held-coordinator export-traffic-challenge "$operation_id" > traffic-challenge.json
+```
+
+Check that the held target session ended. After the receipt time, actually try
+to reconnect to the same node using the cached target credential. Verify a
+fresh connection for a remaining account, or verify that the listener is
+healthy with no VLESS accounts when the challenge requires an empty listener.
+Record the time of the last observation in RFC 3339. Keep the Manager and
+verifier clocks synchronized. Coordinator needs the signed proof within two
+minutes of that observation.
+
+On the separate verifier host, sign only the observations you made. Supply
+the deployment and target IDs from the verification plan and use the key that
+was pinned at issuance. This command records manual observations. It does
+not run client probes or treat the Agent's success report as traffic evidence.
+
+```sh
+umask 077
+routegate-manager held-sign-traffic --key /path/to/traffic-verifier.pem \
+  --audience "$deployment_uuid" --operation "$operation_id" \
+  --account "$reviewed_account_id" --server "$reviewed_server_id" \
+  --observed-at "$observed_at_rfc3339" \
+  --old-session-terminated --cached-credential-rejected \
+  --continuity "$observed_continuity" < traffic-challenge.json > signed-traffic-proof.json
+```
+
+Use `remaining_account_reconnected` or `empty_listener_verified` according to
+the check actually completed. Send only the signed proof to Coordinator and
+run `held-coordinator confirm < signed-traffic-proof.json` there. Keep the
+verifier key and VPN credentials on the verifier host. Coordinator reloads
+the exact result and commits the terminal state only after verification.
+
 Production acceptance still requires deployment of the protected identities,
 keys and HTTPS proxy, with validation of the full lifecycle in that topology.
 The protected schema stays outside the numbered migration catalog.
