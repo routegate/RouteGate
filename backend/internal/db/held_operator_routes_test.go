@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +15,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -167,20 +172,72 @@ func TestHeldRemovalOperatorRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatch, err := revocations.NewRemovalDispatchAuthority(audience, public)
+	der, err := x509.MarshalPKCS8PrivateKey(private)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, _ := newHeldRemovalTrafficVerifier(t, audience)
-	coordinator := heldRemovalCoordinator(t, coordinatorPool, dispatch, verifier)
-	decision.Audience, decision.TrafficVerifierKeyHash = audience, verifier.KeyHash()
-	message, err := decision.SigningBytes()
+	keyPath := filepath.Join(t.TempDir(), "dispatch.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, verifier := newHeldRemovalTrafficVerifier(t, audience)
+	verifierPublic := hex.EncodeToString(verifier.Public().(ed25519.PublicKey))
+	args := []string{"held-sign-dispatch", "--key", keyPath, "--audience", audience,
+		"--verifier-public-key", verifierPublic, "--operation", prepared.ID, "--account", input.AccountID,
+		"--server", input.ServerID, "--candidate-hash", preview.CandidateHash}
+	sign := func(draft revocations.RemovalDispatchDecision, extra ...string) ([]byte, error) {
+		t.Helper()
+		wire, err := json.Marshal(draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(ctx, manager, append(args, extra...)...)
+		command.Env = []string{}
+		command.Stdin = bytes.NewReader(wire)
+		return command.Output()
+	}
+	reject := func(draft revocations.RemovalDispatchDecision, flags ...string) {
+		t.Helper()
+		if out, err := sign(draft, flags...); len(out) != 0 || err == nil {
+			t.Fatal("signer did not refuse an invalid decision")
+		}
+	}
+	reject(decision)
+	reject(decision, "--confirm-shared-restart", "--candidate-hash", preview.BaselineHash)
+	reject(decision, "--confirm-shared-restart", "--verifier-public-key", hex.EncodeToString(public))
+	expired := decision
+	expired.IssuedAtUnixMicros = time.Now().Add(-time.Minute).UnixMicro()
+	expired.ExpiresAtUnixMicros = time.Now().Add(-time.Second).UnixMicro()
+	reject(expired, "--confirm-shared-restart")
+	if err := os.Chmod(keyPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	reject(decision, "--confirm-shared-restart")
+	if err := os.Chmod(keyPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := sign(decision, "--confirm-shared-restart")
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := coordinator.SubmitHeldRemovalDispatch(ctx, decision, ed25519.Sign(private, message))
-	if err != nil || result.JobID != decision.ApplyJobID {
+	// The signer's process had no database configuration. Only the separate
+	// Coordinator invocation receives the restricted issuance credentials.
+	connURL.User = url.UserPassword(coordinatorPool.Config().ConnConfig.User, coordinatorPool.Config().ConnConfig.Password)
+	cmd := exec.CommandContext(ctx, manager, "held-coordinator", "issue")
+	cmd.Env = []string{
+		"ROUTEGATE_HELD_COORDINATOR_DATABASE_URL=" + connURL.String(),
+		"ROUTEGATE_HELD_COORDINATOR_AUDIENCE=" + audience,
+		"ROUTEGATE_HELD_COORDINATOR_DISPATCH_PUBLIC_KEY=" + hex.EncodeToString(public),
+		"ROUTEGATE_HELD_COORDINATOR_VERIFIER_PUBLIC_KEY=" + verifierPublic,
+	}
+	cmd.Stdin = bytes.NewReader(signed)
+	output, err := cmd.Output()
+	if err != nil {
 		t.Fatal("Coordinator did not accept independently signed HTTP draft", err)
+	}
+	var result revocations.HeldRemovalDispatch
+	if err := json.Unmarshal(output, &result); err != nil || result.JobID != decision.ApplyJobID {
+		t.Fatal("Coordinator did not issue the exact held job", err)
 	}
 	readStatus("awaiting_confirmation", prepared.ID, false)
 	call("POST", base+"/"+prepared.ID+"/cancel", operatorToken, nil, nil, http.StatusConflict)

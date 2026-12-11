@@ -123,11 +123,27 @@ shared restart, then downloads the short-lived unsigned decision. The page
 can resume a prepared operation after reload. It waits for the authoritative
 status before displaying confirmed removal.
 
-The independent signer must fill `audience` and `trafficVerifierKeyHash`
-from its trusted deployment configuration and sign the canonical decision
-before submission to Coordinator. Staging alone creates no Agent job.
-The disposable PostgreSQL test checks this boundary and verifies that
-Coordinator accepts the decision only after independent signing.
+On the independent signing host, run the shipped local command under the
+approval role. Use a deployment-pinned audience and traffic verifier public
+key. Take the operation, account, server and candidate hash from the
+independent review. The command requires a separate confirmation of the
+shared restart and refuses an expired or mismatched draft.
+
+```sh
+umask 077
+routegate-manager held-sign-dispatch --key /path/to/dispatch-approval.pem \
+  --audience "$deployment_uuid" --verifier-public-key "$traffic_verifier_public_hex" \
+  --operation "$reviewed_operation_id" --account "$reviewed_account_id" \
+  --server "$reviewed_server_id" --candidate-hash "$reviewed_candidate_hash" \
+  --confirm-shared-restart < unsigned-decision.json > signed-dispatch.json
+```
+
+The key file must be an Ed25519 PKCS#8 PEM file owned by the approval role
+with owner-only permissions, such as mode `0600`. The command signs locally
+and needs no database or network access. Submit the resulting file from the
+separate Coordinator role using `held-coordinator issue`. Staging alone
+creates no Agent job. CI exercises the handoff from Manager's HTTPS API
+through the local signer to the restricted Coordinator command.
 
 Production acceptance still requires deployment of the protected identities,
 keys and HTTPS proxy, with validation of the full lifecycle in that topology.
