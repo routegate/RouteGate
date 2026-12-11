@@ -104,10 +104,27 @@ Manager, Coordinator and Agent exchange logins through the migrator. The
 Manager login prepares and stages revocation. Coordinator signs nothing
 itself and uses the independent proofs supplied by the test signers.
 
-The preparation and staging functions are internal APIs. Production acceptance
-needs the authenticated operator path into those functions as well as the
-deployed identities, keys and proxy. Keep the protected schema outside the
-numbered migration catalog until then.
+With the protected exchange configured, Manager also mounts the operator API
+under `/api/v1/credential-revocations`. Every request requires HTTPS and an
+active human super-admin session with `system:manage`, `configs:apply` and
+`vpn_users:disable`.
+
+| Request | Input and outcome |
+| --- | --- |
+| `POST /api/v1/credential-revocations` | Supply `accountId`, `serverId`, `baselineVersionId`, `baselineHash` and `sharedProcessRestartAcknowledged: true`. Manager prepares the operation and returns its ID. |
+| `GET /api/v1/credential-revocations/{id}/preview` | Read the bound baseline, candidate and runtime hashes. |
+| `POST /api/v1/credential-revocations/{id}/stage` | Supply the reviewed `candidateHash` and `confirmSharedProcessRestart: true`. Manager returns the unsigned, session-bound decision with its approval expiry. The same live session can retrieve it again before expiration. |
+| `POST /api/v1/credential-revocations/{id}/cancel` | Cancel a prepared operation before issuance. |
+
+The independent signer must fill `audience` and `trafficVerifierKeyHash`
+from its trusted deployment configuration and sign the canonical decision
+before submission to Coordinator. Staging alone creates no Agent job.
+The disposable PostgreSQL test checks this boundary and verifies that
+Coordinator accepts the decision only after independent signing.
+
+Production acceptance still requires deployment of the protected identities,
+keys and HTTPS proxy, with validation of the full lifecycle in that topology.
+The protected schema stays outside the numbered migration catalog.
 
 ## Historical integration checkpoint — 23 November 2026
 

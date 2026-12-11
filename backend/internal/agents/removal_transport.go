@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"time"
 
@@ -36,24 +35,13 @@ func (h *Handler) MountHeldRemoval(mux *http.ServeMux, transport RemovalTranspor
 
 func requireHeldExchangeHTTPS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !heldExchangeHTTPS(r) {
+		if !httpx.RequestUsesHTTPS(r) {
 			w.Header().Set("Cache-Control", "no-store")
 			httpx.WriteJSON(w, http.StatusForbidden, httpx.Error("https_required", "Credential removal requires HTTPS."))
 			return
 		}
 		next(w, r)
 	}
-}
-
-func heldExchangeHTTPS(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	// The opt-in Manager listens on loopback, behind the installed proxy
-	// which replaces this header with the scheme of the original request.
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	values := r.Header.Values("X-Forwarded-Proto")
-	return err == nil && net.ParseIP(host).IsLoopback() && len(values) == 1 && values[0] == "https"
 }
 
 func (h *Handler) NextHeldRemoval(w http.ResponseWriter, r *http.Request) {

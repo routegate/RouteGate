@@ -17,6 +17,7 @@ import (
 	"github.com/ikaevus/routegate/backend/internal/maintenance"
 	"github.com/ikaevus/routegate/backend/internal/nodegroups"
 	"github.com/ikaevus/routegate/backend/internal/portal"
+	"github.com/ikaevus/routegate/backend/internal/revocations"
 	"github.com/ikaevus/routegate/backend/internal/roles"
 	"github.com/ikaevus/routegate/backend/internal/routingprofiles"
 	"github.com/ikaevus/routegate/backend/internal/servers"
@@ -217,6 +218,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, excha
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", agentsHandler.Heartbeat)
 	if exchange != nil {
 		agentsHandler.MountHeldRemoval(mux, exchange)
+		revocations.MountOperatorRoutes(mux, authn, revocations.NewService(pool))
 	}
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", agentsHandler.NextTask)
 	mux.HandleFunc("POST /api/v1/agent/tasks/{job_id}/result", agentsHandler.CompleteTask)

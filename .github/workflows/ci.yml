@@ -110,7 +110,7 @@ jobs:
             ROUTEGATE_TEST_REMOVAL_COORDINATOR_BINARY="$test_dir/routegate-manager" \
             ROUTEGATE_TEST_REMOVAL_AGENT_BINARY="$test_dir/agent.test" \
             ROUTEGATE_TEST_SING_BOX="$binary" \
-            "$test_dir/backend.test" -test.run '^TestCredentialRemovalManagerAgentReality$' -test.timeout=120s -test.v)
+            "$test_dir/backend.test" -test.run '^Test(CredentialRemovalManagerAgentReality|HeldRemovalOperatorRoutes)$' -test.timeout=120s -test.v)
           # Never upload the private fixture: it contains disposable Reality credentials.
 
       - name: Rehearse credential conversion against isolated PostgreSQL

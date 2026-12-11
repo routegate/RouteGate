@@ -89,8 +89,19 @@ func validateSignedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned 
 	if err != nil {
 		return preparedRemovalDispatchGate{}, err
 	}
-	decision := RemovalDispatchDecision{
-		Audience: authority.audience, TrafficVerifierKeyHash: verification.KeyHash(), OperationID: gate.OperationID, AccountID: pinned.AccountID,
+	decision := removalDispatchDecision(pinned, gate, actorID, sessionID, nonce)
+	decision.Audience = authority.audience
+	decision.TrafficVerifierKeyHash = verification.KeyHash()
+	message, err := decision.SigningBytes()
+	if err != nil || len(authority.key) != ed25519.PublicKeySize || !ed25519.Verify(authority.key, message, signature) {
+		return preparedRemovalDispatchGate{}, ErrPreflight
+	}
+	return gate, nil
+}
+
+func removalDispatchDecision(pinned PreparedRemovalIntegrity, gate preparedRemovalDispatchGate, actorID, sessionID, nonce string) RemovalDispatchDecision {
+	return RemovalDispatchDecision{
+		OperationID: gate.OperationID, AccountID: pinned.AccountID,
 		ServerID: gate.ServerID, AgentID: gate.AgentID, AgentGeneration: gate.Generation,
 		ActorID: actorID, SessionID: sessionID, ApprovalNonce: nonce,
 		BaselineVersionID: pinned.BaselineVersionID, BaselineHash: pinned.BaselineHash,
@@ -98,11 +109,6 @@ func validateSignedRemovalDispatchLocked(ctx context.Context, tx pgx.Tx, pinned 
 		ApplyJobID: gate.JobID, CandidateHash: gate.CandidateHash, CandidateRuntimeHash: gate.RuntimeHash,
 		IssuedAtUnixMicros: gate.IssuedAt.UnixMicro(), ExpiresAtUnixMicros: gate.ExpiresAt.UnixMicro(),
 	}
-	message, err := decision.SigningBytes()
-	if err != nil || len(authority.key) != ed25519.PublicKeySize || !ed25519.Verify(authority.key, message, signature) {
-		return preparedRemovalDispatchGate{}, ErrPreflight
-	}
-	return gate, nil
 }
 
 // KeyHash identifies the traffic verifier in a signed dispatch decision.

@@ -39,9 +39,9 @@ func scan(row pgx.Row) (Preparation, error) {
 	return p, err
 }
 
-// Prepare is deliberately not connected to HTTP or Agent queues. It reserves
-// and snapshots only: no status/token changes, config versions or tasks. Future
-// confirmation must recheck freshness, capability and the exact preview binding.
+// Prepare reserves the operation and snapshots its input. It does not change
+// account status, tokens, config versions or Agent tasks. Dispatch admission
+// independently checks freshness, capabilities and the exact preview binding.
 func (s *Service) Prepare(ctx context.Context, in PrepareInput) (Preparation, error) {
 	p, err := s.prepare(ctx, in)
 	if err != nil {
