@@ -135,9 +135,9 @@ func TestInstallerExecutesOnlyExactAllowListedCommands(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	want := []string{
-		installer.aptGetPath + "\x00update",
+		installer.aptGetPath + "\x00update\x00-o\x00Dir::Etc::sourcelist=" + installer.sourcePath + "\x00-o\x00Dir::Etc::sourceparts=-\x00-o\x00APT::Get::List-Cleanup=0\x00-o\x00APT::Update::Error-Mode=any\x00-o\x00Acquire::Retries=3",
 		installer.systemctlPath + "\x00mask\x00--runtime\x00--quiet\x00sing-box.service",
-		installer.aptGetPath + "\x00install\x00--yes\x00--no-install-recommends\x00-o\x00Dpkg::Options::=--force-confold\x00sing-box=1.14.4",
+		installer.aptGetPath + "\x00install\x00--yes\x00--no-install-recommends\x00-o\x00Acquire::Retries=3\x00-o\x00Dpkg::Options::=--force-confold\x00sing-box=1.14.4",
 		installer.systemctlPath + "\x00unmask\x00--runtime\x00--quiet\x00sing-box.service",
 		installer.systemctlPath + "\x00disable\x00--now\x00--quiet\x00sing-box.service",
 		installer.systemctlPath + "\x00reset-failed\x00sing-box.service",
@@ -421,5 +421,18 @@ func TestInstallerVersionPolicyPreservesExistingRuntime(t *testing.T) {
 				assertInstallErrorCode(t, err, "installed_binary_version_mismatch")
 			}
 		})
+	}
+}
+
+func TestPackageInstallationFailureCode(t *testing.T) {
+	for _, tc := range []struct{ output, code string }{
+		{"E: Version '1.14.4' for 'sing-box' was not found", "pinned_package_unavailable"},
+		{"E: Failed to fetch https://example.invalid/private", "package_fetch_failed"},
+		{"E: Sub-process /usr/bin/dpkg returned an error code (1)", "package_dpkg_failed"},
+		{"other details", "package_installation_failed"},
+	} {
+		if got := packageInstallationFailureCode([]byte(tc.output)); got != tc.code {
+			t.Errorf("failure code = %q, want %q", got, tc.code)
+		}
 	}
 }

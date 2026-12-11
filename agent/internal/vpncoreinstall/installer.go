@@ -35,6 +35,7 @@ const (
 // Fresh installs use the Reality-compatible release validated by bootstrap E2E.
 // Do not apply this policy to an existing installation or silently select latest.
 const freshInstallVersion = "1.14.4"
+const aptRetries = "Acquire::Retries=3"
 
 // Published at https://sing-box.app/gpg.key and https://deb.sagernet.org/gpg.key.
 // Fingerprint: 2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C.
@@ -175,7 +176,14 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 		}
 		report.Stages = append(report.Stages, StageResult{Stage: "configure_repository", Status: "succeeded"})
 
-		if _, err := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, "update"); err != nil {
+		// A normal apt-get update can succeed with an unavailable source.
+		// Refresh SagerNet explicitly and keep the distribution's cached indexes.
+		if _, err := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, "update",
+			"-o", "Dir::Etc::sourcelist="+i.sourcePath,
+			"-o", "Dir::Etc::sourceparts=-",
+			"-o", "APT::Get::List-Cleanup=0",
+			"-o", "APT::Update::Error-Mode=any",
+			"-o", aptRetries); err != nil {
 			return i.fail(report, "refresh_package_index", "package_index_refresh_failed")
 		}
 		report.Stages = append(report.Stages, StageResult{Stage: "refresh_package_index", Status: "succeeded"})
@@ -188,14 +196,15 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 			"install",
 			"--yes",
 			"--no-install-recommends",
+			"-o", aptRetries,
 			"-o", "Dpkg::Options::=--force-confold",
 			"sing-box=" + freshInstallVersion,
 		}
-		_, installErr := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, installArgs...)
+		installOutput, installErr := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, installArgs...)
 		_, unmaskErr := i.runWithTimeout(ctx, verificationTimeout, i.systemctlPath,
 			"unmask", "--runtime", "--quiet", i.serviceName)
 		if installErr != nil {
-			return i.fail(report, "install_package", "package_installation_failed")
+			return i.fail(report, "install_package", packageInstallationFailureCode(installOutput))
 		}
 		if unmaskErr != nil {
 			return i.fail(report, "install_package", "service_start_guard_cleanup_failed")
@@ -246,6 +255,20 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 	report.Status = "succeeded"
 	report.Stages = append(report.Stages, StageResult{Stage: "complete", Status: "succeeded"})
 	return report, nil
+}
+
+// Keep package-manager output private. Report only fixed diagnostic codes.
+func packageInstallationFailureCode(output []byte) string {
+	switch {
+	case bytes.Contains(output, []byte("Version '"+freshInstallVersion+"' for 'sing-box' was not found")):
+		return "pinned_package_unavailable"
+	case bytes.Contains(output, []byte("E: Failed to fetch ")):
+		return "package_fetch_failed"
+	case bytes.Contains(output, []byte("Sub-process /usr/bin/dpkg returned an error code")):
+		return "package_dpkg_failed"
+	default:
+		return "package_installation_failed"
+	}
 }
 
 func (i Installer) leaveServiceInactive(ctx context.Context) error {

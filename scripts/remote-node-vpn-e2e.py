@@ -110,6 +110,7 @@ INSTALL_FAILURE_CODES = frozenset({
     "platform_detection_failed", "config_inspection_failed", "repository_configuration_failed",
     "signing_key_download_failed", "signing_key_download_timeout", "signing_key_conflict",
     "repository_source_conflict", "package_index_refresh_failed", "package_installation_failed",
+    "pinned_package_unavailable", "package_fetch_failed", "package_dpkg_failed",
     "service_start_guard_failed", "service_start_guard_cleanup_failed",
     "package_default_config_cleanup_failed", "service_stop_disable_failed", "service_handoff_failed",
     "service_not_inactive", "service_not_disabled", "service_handoff_verification_failed",
