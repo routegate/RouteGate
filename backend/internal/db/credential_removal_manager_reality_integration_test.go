@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ikaevus/routegate/backend/internal/agents"
+	"github.com/ikaevus/routegate/backend/internal/auth"
 	"github.com/ikaevus/routegate/backend/internal/revocations"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -218,6 +219,31 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}))
 	defer httpManager.Close()
 	startHeldRealityManager(t, f.ctx, coordinatorBinary, managerAddr, runtimeDSN.String(), exchangeDSN.String(), httpManager.URL)
+	const readbackToken = "isolated-revocation-status-reader"
+	if _, err := pool.Exec(f.ctx, `INSERT INTO auth_sessions(user_id,token_hash,expires_at)
+		SELECT user_id,$2,expires_at FROM auth_sessions WHERE id=$1::uuid`, f.session, auth.TokenHash(readbackToken)); err != nil {
+		t.Fatal(err)
+	}
+	checkOperatorStatus := func(want string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(f.ctx, http.MethodGet,
+			httpManager.URL+"/api/v1/credential-revocations/accounts/"+decision.AccountID+"/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+readbackToken)
+		response, err := httpManager.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var status struct{ State, OperationID string }
+		if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&status); err != nil ||
+			response.StatusCode != http.StatusOK || status.State != want || status.OperationID != decision.OperationID {
+			t.Fatalf("operator status %d %+v, want %s: %v", response.StatusCode, status, want, err)
+		}
+	}
+	checkOperatorStatus("awaiting_confirmation")
 	certFile := filepath.Join(t.TempDir(), "manager-ca.pem")
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: httpManager.Certificate().Raw})
 	if err := os.WriteFile(certFile, cert, 0600); err != nil {
@@ -317,6 +343,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		return confirmedAt, err
 	}
 	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, proof, signature, token, confirm)
+	checkOperatorStatus("confirmed")
 }
 
 func startHeldRealityManager(t *testing.T, ctx context.Context, binary, addr, runtimeURL, exchangeURL, publicURL string) {

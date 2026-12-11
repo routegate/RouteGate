@@ -111,10 +111,17 @@ active human super-admin session with `system:manage`, `configs:apply` and
 
 | Request | Input and outcome |
 | --- | --- |
+| `GET /api/v1/credential-revocations/accounts/{id}/status` | Read the exact applied baseline for preparation, or the current operation and its stage. Confirmation requires a verified operation and its candidate still applied. |
 | `POST /api/v1/credential-revocations` | Supply `accountId`, `serverId`, `baselineVersionId`, `baselineHash` and `sharedProcessRestartAcknowledged: true`. Manager prepares the operation and returns its ID. |
 | `GET /api/v1/credential-revocations/{id}/preview` | Read the bound baseline, candidate and runtime hashes. |
 | `POST /api/v1/credential-revocations/{id}/stage` | Supply the reviewed `candidateHash` and `confirmSharedProcessRestart: true`. Manager returns the unsigned, session-bound decision with its approval expiry. The same live session can retrieve it again before expiration. |
 | `POST /api/v1/credential-revocations/{id}/cancel` | Cancel a prepared operation before issuance. |
+
+In an enabled deployment, the account’s **Settings** page offers the same
+workflow. The operator reviews the candidate and explicitly approves the
+shared restart, then downloads the short-lived unsigned decision. The page
+can resume a prepared operation after reload. It waits for the authoritative
+status before displaying confirmed removal.
 
 The independent signer must fill `audience` and `trafficVerifierKeyHash`
 from its trusted deployment configuration and sign the canonical decision

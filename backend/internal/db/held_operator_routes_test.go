@@ -106,10 +106,26 @@ func TestHeldRemovalOperatorRoutes(t *testing.T) {
 	}
 
 	prepare := map[string]any{"accountId": input.AccountID, "serverId": input.ServerID, "baselineVersionId": input.BaselineVersionID, "baselineHash": input.BaselineHash, "sharedProcessRestartAcknowledged": true}
+	statusPath := base + "/accounts/" + input.AccountID + "/status"
+	call("GET", statusPath, "", nil, nil, http.StatusUnauthorized)
 	call("POST", base, "", prepare, nil, http.StatusUnauthorized)
 	call("POST", base, operatorToken, prepare, nil, http.StatusForbidden)
 	if _, err := pool.Exec(ctx, `INSERT INTO user_roles(user_id,role_id) SELECT $1::uuid,id FROM roles WHERE code='super_admin'`, actor); err != nil {
 		t.Fatal(err)
+	}
+	readStatus := func(state, operation string, approved bool) map[string]any {
+		t.Helper()
+		var status map[string]any
+		call("GET", statusPath, operatorToken, nil, &status, http.StatusOK)
+		if status["state"] != state || (status["approvalExpiresAt"] != nil) != approved ||
+			(operation != "" && status["operationId"] != operation) || status["serverId"] != input.ServerID {
+			t.Fatalf("unexpected operator status: %v", status)
+		}
+		return status
+	}
+	ready := readStatus("ready", "", false)
+	if ready["baselineVersionId"] != input.BaselineVersionID || ready["baselineHash"] != input.BaselineHash {
+		t.Fatal("operator status did not return the exact applied baseline")
 	}
 	prepare["actor"] = actor
 	call("POST", base, operatorToken, prepare, nil, http.StatusBadRequest)
@@ -120,7 +136,9 @@ func TestHeldRemovalOperatorRoutes(t *testing.T) {
 		t.Fatal("wrong actor or preparation state")
 	}
 	call("POST", base+"/"+prepared.ID+"/cancel", operatorToken, nil, nil, http.StatusOK)
+	readStatus("ready", "", false)
 	call("POST", base, operatorToken, prepare, &prepared, http.StatusOK)
+	readStatus("prepared", prepared.ID, false)
 	var preview revocations.PreparedRemovalIntegrity
 	call("GET", base+"/"+prepared.ID+"/preview", operatorToken, nil, &preview, http.StatusOK)
 
@@ -139,6 +157,7 @@ func TestHeldRemovalOperatorRoutes(t *testing.T) {
 		decision.Audience != "" || decision.TrafficVerifierKeyHash != "" {
 		t.Fatal("incorrect signing draft or stage retry")
 	}
+	readStatus("prepared", prepared.ID, true)
 	var heldCount int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM routegate_dispatch.held_removals").Scan(&heldCount); err != nil || heldCount != 0 {
 		t.Fatal("operator staging dispatched work", err)
@@ -163,6 +182,7 @@ func TestHeldRemovalOperatorRoutes(t *testing.T) {
 	if err != nil || result.JobID != decision.ApplyJobID {
 		t.Fatal("Coordinator did not accept independently signed HTTP draft", err)
 	}
+	readStatus("awaiting_confirmation", prepared.ID, false)
 	call("POST", base+"/"+prepared.ID+"/cancel", operatorToken, nil, nil, http.StatusConflict)
 	if _, err := pool.Exec(ctx, "UPDATE auth_sessions SET revoked_at=now() WHERE id=$1::uuid", session); err != nil {
 		t.Fatal(err)

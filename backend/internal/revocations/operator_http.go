@@ -30,6 +30,10 @@ func MountOperatorRoutes(mux *http.ServeMux, authenticate func(http.Handler) htt
 		})
 	}
 
+	register("GET /api/v1/credential-revocations/accounts/{account_id}/status", func(w http.ResponseWriter, r *http.Request) {
+		status, err := service.readOperatorStatus(r.Context(), r.PathValue("account_id"))
+		writeOperatorResult(w, status, err)
+	})
 	register("POST /api/v1/credential-revocations", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			AccountID                        string `json:"accountId"`

@@ -799,6 +799,9 @@ jobs:
       - name: Test guided account transfer in the browser
         run: npm run test:account-transfer-browser
 
+      - name: Test credential revocation in the browser
+        run: node --test scripts/credential-revocation.browser.test.mjs
+
       - name: Test subscription request evidence in the browser
         run: node --test scripts/subscription-request.browser.test.mjs
 
