@@ -402,22 +402,31 @@ def setup_target(stack, work, hybrid):
     wait_listener(443, tls)
 
 
-def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link):
+def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade):
     original = api.call("GET", "/api/v1/system/version")
     require(original["manager"]["version"] == "ci-test", "Hybrid upgrade did not start from ci-test")
     manifest = json.loads((upgrade_dir / "release-manifest.json").read_text())
     require(manifest["version"] == "v0.2.0" and manifest["commit"] == original["manager"]["gitCommit"],
             "Hybrid upgrade target differs from the workflow build")
     bundle = upgrade_dir / "routegate-v0.2.0-linux-amd64.tar.gz"
-    with bundle.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     before_runtime, before_config = service_state(), active_hash()
-    print("[hybrid-vpn-e2e] Applying the versioned fixture with the installed host transaction.", flush=True)
-    # The dedicated runner verifies its own unsigned fixture in the installer
-    # harness. This exercises the host transaction below release provenance.
-    run("/usr/local/lib/routegate/update/routegate-update-transaction.sh", "apply",
-        "--bundle", str(bundle), "--sha256", digest, "--commit", manifest["commit"],
-        "--role", "hybrid", timeout=180)
+    if signed_upgrade:
+        print("[hybrid-vpn-e2e] Applying the signed candidate with the installed updater.", flush=True)
+        run("/usr/local/sbin/routegate-update", "apply",
+            "--manifest", str(upgrade_dir / "release-manifest.json"),
+            "--manifest-attestation", str(upgrade_dir / "release-manifest.attestation.json"),
+            "--checksums", str(upgrade_dir / "SHA256SUMS"),
+            "--bundle", str(bundle),
+            "--bundle-attestation", str(upgrade_dir / "release-bundles.attestation.json"),
+            "--role", "hybrid", timeout=300)
+    else:
+        print("[hybrid-vpn-e2e] Applying the versioned fixture with the installed host transaction.", flush=True)
+        # The installer harness verifies the runner's unsigned fixture.
+        with bundle.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        run("/usr/local/lib/routegate/update/routegate-update-transaction.sh", "apply",
+            "--bundle", str(bundle), "--sha256", digest, "--commit", manifest["commit"],
+            "--role", "hybrid", timeout=180)
     installed = api.call("GET", "/api/v1/system/version")
     require(installed["manager"]["version"] == manifest["version"]
             and installed["manager"]["gitCommit"] == manifest["commit"]
@@ -428,14 +437,16 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link):
     for client_name, url in subscriptions.items():
         check_subscription(url, client_name, link)
     traffic(origin_port)
-    print("[hybrid-vpn-e2e] ci-test upgraded to the versioned fixture with existing subscriptions and VPN traffic.",
+    target = "the signed candidate" if signed_upgrade else "the versioned fixture"
+    print(f"[hybrid-vpn-e2e] ci-test upgraded to {target} with existing subscriptions and VPN traffic.",
           flush=True)
 
 
-def exercise(work, manager, hybrid=False, upgrade_dir=None):
+def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
     require(upgrade_dir is None or hybrid, "The upgrade rehearsal requires the isolated Hybrid")
+    require(not signed_upgrade or upgrade_dir is not None, "The signed upgrade requires a candidate directory")
     os.umask(0o077)
     if hybrid:
         require(work.parent == Path("/home/runner/work/_temp")
@@ -566,7 +577,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None):
         print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
         if hybrid:
             if upgrade_dir is not None:
-                rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link)
+                rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade)
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             run("systemctl", "restart", "sing-box")
@@ -597,9 +608,10 @@ if __name__ == "__main__":
     parser.add_argument("--manager", required=True)
     parser.add_argument("--hybrid", action="store_true")
     parser.add_argument("--upgrade-dir", type=Path)
+    parser.add_argument("--signed-upgrade", action="store_true")
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir)
+        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir, args.signed_upgrade)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)
