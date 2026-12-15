@@ -300,6 +300,29 @@ on an isolated host. The Backend fixture uses dedicated systemd units and a
 separate loopback proxy. The native Hybrid install test exercises real Reality
 traffic on the fresh installation.
 
+## Hybrid update and rollback evidence — 15 December 2026
+
+- [RouteGate CI 3243](https://github.com/routegate/RouteGate/actions/runs/49595682326)
+  exercised the published `v0.2.0-rc.2` services on schema `000155`, actual
+  candidate Manager and Agent on `000170`, and TERM rollback to `000155`.
+  It checked the restored release binaries, Manager HTTP readiness, Agent
+  heartbeat, PostgreSQL account data, and a separate loopback SOCKS stream.
+- [RouteGate Release 28](https://github.com/routegate/RouteGate/actions/runs/49596133505)
+  applied the signed `v0.2.0` artifact through the installed updater on an
+  isolated Hybrid. It verified the installed schema, both existing device
+  subscriptions and real VLESS/Reality traffic. The manual run skipped
+  release publication.
+- [RouteGate CI 3244](https://github.com/routegate/RouteGate/actions/runs/49601346768/job/152747329738)
+  forced an Agent startup failure on schema `000170`, proved restoration of
+  PostgreSQL data and services, checked the original subscriptions and real
+  traffic, and then reapplied the candidate successfully.
+
+The native Hybrid rehearsal also keeps a single VLESS connection open
+across the failed update, rollback, and successful retry. External
+[acceptance #715](https://github.com/routegate/RouteGate/issues/715) still
+requires a clean public VPS, public DNS and ACME, reboot and external
+client validation.
+
 ## Completion audit — 19 November 2026
 
 This section supersedes older status/count/next-step notes below; those notes
