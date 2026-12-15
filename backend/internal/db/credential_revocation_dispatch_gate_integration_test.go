@@ -27,9 +27,9 @@ func newDispatchGateFixture(t *testing.T) dispatchGateFixture {
 func newDispatchGateFixtureWithToken(t *testing.T, tokenHash string) dispatchGateFixture {
 	t.Helper()
 	ctx, pool, in, target, done := removalPreparationFixture(t)
-	return dispatchGateFromPreparation(t, ctx, pool, in, target, done, tokenHash)
+	return dispatchGateFromPreparation(t, ctx, pool, pool, in, target, done, tokenHash)
 }
-func dispatchGateFromPreparation(t *testing.T, ctx context.Context, pool *pgxpool.Pool, in revocations.PrepareInput, target string, done func(), tokenHash string) dispatchGateFixture {
+func dispatchGateFromPreparation(t *testing.T, ctx context.Context, pool, runtime *pgxpool.Pool, in revocations.PrepareInput, target string, done func(), tokenHash string) dispatchGateFixture {
 	t.Helper()
 	t.Cleanup(done)
 	if tokenHash != "" {
@@ -37,7 +37,7 @@ func dispatchGateFromPreparation(t *testing.T, ctx context.Context, pool *pgxpoo
 			t.Fatal(err)
 		}
 	}
-	svc := revocations.NewService(pool)
+	svc := revocations.NewService(runtime)
 	prep, err := svc.Prepare(ctx, in)
 	if err != nil {
 		t.Fatal(err)

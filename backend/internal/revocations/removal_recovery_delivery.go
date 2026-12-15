@@ -64,7 +64,7 @@ AND NOT EXISTS (
 	if err != nil {
 		return nil, err
 	}
-	if err := lockRemovalDispatchSubject(ctx, tx, actorID, sessionID); err != nil {
+	if err := lockHeldRemovalSubject(ctx, tx, actorID, sessionID); err != nil {
 		return nil, agents.ErrRemovalExchangeRejected
 	}
 	var live bool

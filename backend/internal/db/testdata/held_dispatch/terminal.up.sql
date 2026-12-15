@@ -6,6 +6,7 @@ CREATE TABLE routegate_dispatch.confirmed_removals (
     verifier_key bytea NOT NULL CHECK (octet_length(verifier_key) = 32),
     signature bytea NOT NULL CHECK (octet_length(signature) = 64),
     writer_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    writer_session name NOT NULL DEFAULT session_user,
     confirmed_at timestamptz NOT NULL
 );
 REVOKE ALL ON TABLE routegate_dispatch.confirmed_removals FROM PUBLIC;
@@ -18,15 +19,14 @@ ALTER TABLE public.vpn_credential_revocations DROP CONSTRAINT vpn_credential_rev
 ALTER TABLE public.vpn_credential_revocation_events DROP CONSTRAINT vpn_credential_revocation_events_action_check,
     ADD CONSTRAINT vpn_credential_revocation_events_action_check CHECK (action IN ('prepared', 'cancelled', 'confirmed'));
 
--- Only the owner session that wrote the private receipt in this transaction
--- may enter one of the protected transitions. Ordinary runtime has no access
--- to the receipt or the terminal writer.
+-- The receipt binds the writer session and transaction to the exact rows
+-- eligible for a terminal transition.
 CREATE FUNCTION public.routegate_matches_terminal_removal(kind text, row_id uuid)
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
         SELECT 1 FROM routegate_dispatch.confirmed_removals c
         JOIN routegate_dispatch.held_removals h USING (operation_id)
-        WHERE session_user = current_user AND c.writer_xid = pg_current_xact_id_if_assigned()
+        WHERE c.writer_session = session_user AND c.writer_xid = pg_current_xact_id_if_assigned()
           AND row_id = CASE kind WHEN 'operation' THEN h.operation_id
                                  WHEN 'version' THEN h.version_id WHEN 'job' THEN h.job_id END
     );
@@ -150,10 +150,23 @@ DROP TRIGGER rg141_ledger ON public.vpn_credential_revocations;
 CREATE TRIGGER rg141_ledger BEFORE INSERT OR UPDATE OR DELETE ON public.vpn_credential_revocations
 FOR EACH ROW EXECUTE FUNCTION public.routegate_revocation_ledger_guard();
 
--- Callable only by the isolated owner coordinator after cryptographic
--- verification. Every state change is tied to this exact held operation.
+-- The Coordinator already holds the server lock. Keep the retirement fence
+-- and account/preparation lock order shared with the existing finalizer.
+CREATE FUNCTION routegate_dispatch.lock_held_retirement(op uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+ LOCK TABLE routegate_dispatch.retired_vless_credentials IN SHARE ROW EXCLUSIVE MODE;
+ PERFORM a.id FROM public.vpn_accounts a
+ JOIN public.vpn_credential_revocations r ON r.vpn_account_id=a.id
+ WHERE r.id=op FOR UPDATE OF a,r;
+ RETURN FOUND;
+END; $$;
+REVOKE ALL ON FUNCTION routegate_dispatch.lock_held_retirement(uuid) FROM PUBLIC;
+
+-- The trusted Coordinator verifies the traffic proof before calling this
+-- writer. Every state change is tied to this exact held operation.
 CREATE FUNCTION routegate_dispatch.confirm_held_removal(op uuid, traffic_proof jsonb, verification_key bytea, proof_signature bytea)
-RETURNS timestamptz LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
     held record;
     confirmed timestamptz := clock_timestamp();

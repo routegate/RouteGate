@@ -39,10 +39,14 @@ type Runner struct {
 }
 
 func NewRunner(cfg config.Config, configPath string, logger *slog.Logger) *Runner {
+	managerClient := client.New(cfg.ManagerURL)
+	if cfg.ExperimentalCredentialRemoval && cfg.ExperimentalRuntimeMutationFencing {
+		managerClient = client.NewWithRequiredHTTPS(cfg.ManagerURL)
+	}
 	runner := &Runner{
 		cfg:               cfg,
 		configPath:        configPath,
-		client:            client.New(cfg.ManagerURL),
+		client:            managerClient,
 		logger:            logger,
 		trafficCollector:  traffic.NoopCollector{},
 		presenceCollector: presence.NoopCollector{},

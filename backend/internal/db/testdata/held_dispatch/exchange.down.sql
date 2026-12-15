@@ -7,3 +7,4 @@ BEGIN
 END; $$;
 DROP TABLE routegate_dispatch.removal_results;
 DROP TABLE routegate_dispatch.removal_claims;
+DROP FUNCTION routegate_dispatch.lock_exchange_agent(text);

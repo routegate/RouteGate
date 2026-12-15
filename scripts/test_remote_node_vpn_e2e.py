@@ -90,6 +90,20 @@ class VPNContinuationTests(unittest.TestCase):
         with patch.object(api, "call", return_value={"status": "failed"}):
             self.assertEqual(api.wait_job("/test", expected="failed")["status"], "failed")
 
+    def test_install_failure_logs_only_known_stage_and_code(self):
+        api = e2e.API("http://127.0.0.1:18080", "private-token")
+        job = {"status": "failed", "errorMessage": "private-command", "resultPayload": {"stages": [
+            {"stage": {"private": True}, "status": "failed", "code": ["private"]},
+            {"stage": "install_package", "status": "failed", "code": "package_installation_failed",
+             "stderr": "private-package-output"},
+        ]}}
+        with patch.object(api, "call", return_value=job):
+            with self.assertRaisesRegex(RuntimeError, "install_stage=install_package, install_code=package_installation_failed") as caught:
+                api.wait_job("/test", phase="install")
+        self.assertNotIn("private", str(caught.exception))
+        job["resultPayload"]["stages"].pop()
+        self.assertEqual(e2e.installation_failure_diagnostic(job), " (install_code=unclassified)")
+
     def test_command_failure_exposes_only_fixed_phase_and_exit_code(self):
         private = "private-token-and-key"
         failure = subprocess.CompletedProcess([], 97, private.encode(), private.encode())

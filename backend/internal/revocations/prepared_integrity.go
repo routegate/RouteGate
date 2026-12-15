@@ -13,16 +13,16 @@ import (
 // PreparedRemovalIntegrity is secret-free inspection metadata. It is neither
 // a task dispatch authorization nor evidence of an applied credential removal.
 type PreparedRemovalIntegrity struct {
-	OperationID          string
-	AccountID            string
-	ServerID             string
-	AgentID              string
-	AgentGeneration      int64
-	BaselineVersionID    string
-	BaselineHash         string
-	CandidateHash        string
-	BaselineRuntimeHash  string
-	CandidateRuntimeHash string
+	OperationID          string `json:"operationId"`
+	AccountID            string `json:"accountId"`
+	ServerID             string `json:"serverId"`
+	AgentID              string `json:"agentId"`
+	AgentGeneration      int64  `json:"agentGeneration"`
+	BaselineVersionID    string `json:"baselineVersionId"`
+	BaselineHash         string `json:"baselineHash"`
+	CandidateHash        string `json:"candidateHash"`
+	BaselineRuntimeHash  string `json:"baselineRuntimeHash"`
+	CandidateRuntimeHash string `json:"candidateRuntimeHash"`
 }
 
 // InspectPreparedRemovalIntegrity checks one coherent database snapshot of

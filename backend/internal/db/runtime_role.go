@@ -12,6 +12,7 @@ import (
 )
 
 var runtimeRoleName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+var provisionedRolePassword = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // ProvisionRuntimeRole creates a NEW NOLOGIN role atomically. It never adopts,
 // repairs, rotates credentials for, or changes memberships of an existing role.
@@ -25,7 +26,7 @@ func ProvisionRuntimeRole(ctx context.Context, pool *pgxpool.Pool, name string) 
 // transaction. Existing roles are refused, including after an ambiguous commit.
 // The installer must preserve the password before invoking this operation.
 func ProvisionRuntimeLogin(ctx context.Context, pool *pgxpool.Pool, name, password string) error {
-	if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(password) {
+	if !provisionedRolePassword.MatchString(password) {
 		return fmt.Errorf("runtime password must be 32 random bytes encoded as lowercase hex")
 	}
 	return provisionRuntimeRole(ctx, pool, name, password)
@@ -210,14 +211,20 @@ func provisionRuntimeRole(ctx context.Context, pool *pgxpool.Pool, name, passwor
 		}
 	}
 	if password != "" {
-		if _, err := tx.Exec(ctx, "SET LOCAL password_encryption = 'scram-sha-256'"); err != nil {
+		if err := enableProvisionedRoleLogin(ctx, tx, ident, password); err != nil {
 			return err
-		}
-		// password is strictly validated hex; never return SQL error details
-		// from a statement containing authentication material.
-		if _, err := tx.Exec(ctx, "ALTER ROLE "+ident+" LOGIN PASSWORD '"+password+"'"); err != nil {
-			return fmt.Errorf("cannot initialize runtime authentication")
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// The role name is quoted and the password has already been validated as hex.
+func enableProvisionedRoleLogin(ctx context.Context, tx pgx.Tx, ident, password string) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL password_encryption = 'scram-sha-256'"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "ALTER ROLE "+ident+" LOGIN PASSWORD '"+password+"'"); err != nil {
+		return fmt.Errorf("cannot initialize role authentication")
+	}
+	return nil
 }

@@ -102,13 +102,15 @@ jobs:
             "$test_dir/agent.test" -test.run '^TestCredentialRemovalManagerPreparedRealityTraffic$' -test.timeout=75s -test.v
           # Reuse the same binaries and disposable VM for live authenticated delivery.
           go build -o "$test_dir/routegate-migrate" ./cmd/routegate-migrate
+          go build -o "$test_dir/routegate-manager" ./cmd/routegate-manager
           go test -c -o "$test_dir/backend.test" ./internal/db
           (cd internal/db && sudo env ROUTEGATE_TEST_DATABASE_URL="$ROUTEGATE_TEST_DATABASE_URL" \
             ROUTEGATE_TEST_HELD_ROLE_REHEARSAL=1 ROUTEGATE_TEST_REMOVAL_SYSTEMD=1 \
             ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY="$test_dir/routegate-migrate" \
+            ROUTEGATE_TEST_REMOVAL_COORDINATOR_BINARY="$test_dir/routegate-manager" \
             ROUTEGATE_TEST_REMOVAL_AGENT_BINARY="$test_dir/agent.test" \
             ROUTEGATE_TEST_SING_BOX="$binary" \
-            "$test_dir/backend.test" -test.run '^TestCredentialRemovalManagerAgentReality$' -test.timeout=120s -test.v)
+            "$test_dir/backend.test" -test.run '^Test(CredentialRemovalManagerAgentReality|HeldRemovalOperatorRoutes)$' -test.timeout=120s -test.v)
           # Never upload the private fixture: it contains disposable Reality credentials.
 
       - name: Rehearse credential conversion against isolated PostgreSQL
@@ -634,6 +636,14 @@ jobs:
           sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" bash scripts/test-credential-recovery-systemd.sh \
             "$fixture" "$container" "${endpoint##*:}"
 
+      - name: Build the versioned target for the disposable upgrade rehearsal
+        env:
+          VERSION: v0.2.0
+          COMMIT: ${{ github.sha }}
+          ARCHITECTURES: amd64
+          OUTPUT_DIR: ${{ runner.temp }}/routegate-dist/update-rehearsal
+        run: scripts/build-release-bundle.sh
+
       - name: Upload amd64 clean-host E2E bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -646,6 +656,9 @@ jobs:
             ${{ runner.temp }}/routegate-dist/install-agent.sh
             ${{ runner.temp }}/routegate-dist/install-grafana.sh
             ${{ runner.temp }}/routegate-dist/release-manifest.json
+            ${{ runner.temp }}/routegate-dist/update-rehearsal/routegate-v0.2.0-linux-amd64.tar.gz
+            ${{ runner.temp }}/routegate-dist/update-rehearsal/SHA256SUMS
+            ${{ runner.temp }}/routegate-dist/update-rehearsal/release-manifest.json
           if-no-files-found: error
           retention-days: 7
 
@@ -667,7 +680,7 @@ jobs:
         with:
           name: routegate-${{ github.event.pull_request.head.sha || github.sha }}-linux-amd64
           path: ${{ runner.temp }}/routegate-hybrid-dist
-      - name: Install and resume Hybrid, then verify subscriptions and VPN traffic
+      - name: Install, resume and update Hybrid with existing subscriptions and VPN traffic
         run: scripts/hybrid-disposable-installer-e2e.sh "$RUNNER_TEMP/routegate-hybrid-dist"
 
   remote-node-bootstrap:
@@ -805,6 +818,9 @@ jobs:
 
       - name: Test guided account transfer in the browser
         run: npm run test:account-transfer-browser
+
+      - name: Test credential revocation in the browser
+        run: node --test scripts/credential-revocation.browser.test.mjs
 
       - name: Test subscription request evidence in the browser
         run: node --test scripts/subscription-request.browser.test.mjs

@@ -29,10 +29,7 @@ func (c *HeldRemovalCoordinator) ConfirmHeldRemoval(ctx context.Context, proof R
 
 	// Agent claim, Agent result and the ordinary runtime writers serialize
 	// on the same server row before any terminal changes.
-	var node string
-	if err := tx.QueryRow(ctx, `SELECT s.id::text FROM servers s
-JOIN vpn_credential_revocations r ON r.server_id=s.id
-WHERE r.id=$1::uuid FOR UPDATE OF s`, proof.OperationID).Scan(&node); err != nil {
+	if _, _, err := lockHeldRemovalServer(ctx, tx, proof.OperationID); err != nil {
 		return time.Time{}, err
 	}
 
@@ -49,14 +46,12 @@ WHERE operation_id=$1::uuid AND proof=$2::jsonb AND verifier_key=$3 AND signatur
 
 	// Take the retirement write lock before updates that would themselves take
 	// SHARE locks. Revalidate the proof after waiting for those locks.
-	if _, err := tx.Exec(ctx, `LOCK TABLE routegate_dispatch.retired_vless_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT routegate_dispatch.lock_held_retirement($1::uuid)`, proof.OperationID).Scan(&locked); err != nil {
 		return time.Time{}, err
 	}
-	var account string
-	if err := tx.QueryRow(ctx, `SELECT a.id::text FROM vpn_accounts a
-JOIN vpn_credential_revocations r ON r.vpn_account_id=a.id
-WHERE r.id=$1::uuid FOR UPDATE OF a,r`, proof.OperationID).Scan(&account); err != nil {
-		return time.Time{}, err
+	if !locked {
+		return time.Time{}, ErrPreflight
 	}
 	if err := verifyHeldRemovalTerminalEvidence(ctx, tx, proof, authority); err != nil {
 		return time.Time{}, err

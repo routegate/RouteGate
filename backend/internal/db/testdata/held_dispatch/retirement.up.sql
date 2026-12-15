@@ -128,7 +128,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION routegate_dispatch.check_vless_retirement_is
 -- Check the final transaction state so a trusted coordinator can replace the
 -- account identity and promote the clean candidate in the same transaction.
 CREATE FUNCTION routegate_dispatch.verify_vless_retirement()
-RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF EXISTS (
         SELECT 1 FROM public.vpn_accounts WHERE sha256(uuid_send(vless_uuid)) = NEW.digest

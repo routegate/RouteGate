@@ -120,11 +120,16 @@ func TestCredentialRevocationExportAgentContractFixture(t *testing.T) {
 // doing that would defeat the exact-candidate hash and desired-baseline gate.
 func preparedRemovalRealityFixture(t *testing.T, portText string) (context.Context, *pgxpool.Pool, revocations.PrepareInput, func()) {
 	t.Helper()
+	ctx, pool, done := setupAppliedSettingsTest(t)
+	return prepareRemovalRealityFixture(t, portText, ctx, pool, done)
+}
+
+func prepareRemovalRealityFixture(t *testing.T, portText string, ctx context.Context, pool *pgxpool.Pool, done func()) (context.Context, *pgxpool.Pool, revocations.PrepareInput, func()) {
+	t.Helper()
 	port, err := strconv.Atoi(portText)
 	if err != nil || port <= 1024 || port > 65535 {
 		t.Fatal("invalid disposable Reality listener port")
 	}
-	ctx, pool, done := setupAppliedSettingsTest(t)
 	node, account, _ := createAppliedSettingsServer(t, ctx, pool, newRealityTestKey(t))
 	if _, err = pool.Exec(ctx, `UPDATE servers SET reality_server_name='localhost',vless_port=$2
 		WHERE id=$1::uuid`, node, port); err != nil {

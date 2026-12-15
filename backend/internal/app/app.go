@@ -3,11 +3,15 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ikaevus/routegate/backend/internal/agents"
 	"github.com/ikaevus/routegate/backend/internal/auth"
 	"github.com/ikaevus/routegate/backend/internal/config"
 	"github.com/ikaevus/routegate/backend/internal/configs"
@@ -17,15 +21,17 @@ import (
 	routegatehttp "github.com/ikaevus/routegate/backend/internal/http"
 	"github.com/ikaevus/routegate/backend/internal/maintenance"
 	"github.com/ikaevus/routegate/backend/internal/observability"
+	"github.com/ikaevus/routegate/backend/internal/revocations"
 	"github.com/ikaevus/routegate/backend/internal/servers"
 	"github.com/ikaevus/routegate/backend/internal/updates"
 )
 
 type App struct {
-	cfg    config.Config
-	logger *slog.Logger
-	pool   *pgxpool.Pool
-	server *routegatehttp.Server
+	cfg          config.Config
+	logger       *slog.Logger
+	pool         *pgxpool.Pool
+	exchangePool *pgxpool.Pool
+	server       *routegatehttp.Server
 }
 
 func New(cfg config.Config, logger *slog.Logger) *App {
@@ -39,6 +45,9 @@ func (a *App) Start(ctx context.Context) error {
 	a.logger.Info("starting RouteGate Manager", "env", a.cfg.Env, "addr", a.cfg.HTTPAddr)
 
 	migrationMode := strings.ToLower(strings.TrimSpace(a.cfg.DatabaseMigrationMode))
+	if err := checkHeldExchangeConfiguration(a.cfg, migrationMode); err != nil {
+		return err
+	}
 	if err := checkStartupLatch("/var/lib/routegate-credential-mode", migrationMode == "external"); err != nil {
 		return err
 	}
@@ -72,6 +81,23 @@ func (a *App) Start(ctx context.Context) error {
 	default:
 		return fmt.Errorf("invalid RouteGate database migration mode")
 	}
+	var heldExchange agents.RemovalTransport
+	if a.cfg.HeldExchangeDatabaseURL != "" {
+		exchangePool, err := db.Connect(ctx, a.cfg.HeldExchangeDatabaseURL, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			return fmt.Errorf("held Agent exchange database connection failed")
+		}
+		defer func() {
+			if a.server == nil {
+				exchangePool.Close()
+			}
+		}()
+		if err := db.CheckHeldExchangeLogin(ctx, exchangePool); err != nil {
+			return fmt.Errorf("held Agent exchange database role or protected schema is invalid")
+		}
+		a.exchangePool = exchangePool
+		heldExchange = revocations.NewService(exchangePool)
+	}
 	a.backfillClientSettings(ctx, pool)
 	if err := updates.RecoverInterruptedJobs(ctx, a.logger, pool); err != nil {
 		return err
@@ -101,7 +127,7 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
-	a.server = routegatehttp.NewServer(a.cfg, a.logger, pool)
+	a.server = routegatehttp.NewServer(a.cfg, a.logger, pool, heldExchange)
 	deliveryWorker := delivery.NewConfiguredWorker(a.cfg, a.logger, pool)
 	healthWorker := observability.NewHealthWorker(a.logger, pool)
 	alertWorker := observability.NewAlertEngine(a.logger, pool)
@@ -150,7 +176,31 @@ func (a *App) Stop(ctx context.Context) error {
 	if a.pool != nil {
 		a.pool.Close()
 	}
+	if a.exchangePool != nil {
+		a.exchangePool.Close()
+	}
 
+	return nil
+}
+
+func checkHeldExchangeConfiguration(cfg config.Config, migrationMode string) error {
+	if cfg.HeldExchangeDatabaseURL == "" {
+		return nil
+	}
+	if migrationMode != "external" {
+		return fmt.Errorf("held Agent exchange requires external database migrations")
+	}
+	host, _, err := net.SplitHostPort(cfg.HTTPAddr)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return fmt.Errorf("held Agent exchange requires a loopback Manager listener")
+	}
+	publicURL, err := url.Parse(cfg.PublicURL)
+	if err != nil || publicURL.Scheme != "https" || publicURL.Hostname() == "" || publicURL.User != nil {
+		return fmt.Errorf("held Agent exchange requires an HTTPS public Manager URL")
+	}
+	if err := db.ValidateDedicatedMigrationURLs(cfg.DatabaseURL, cfg.HeldExchangeDatabaseURL); err != nil {
+		return fmt.Errorf("held Agent exchange requires an independent login on the Manager database")
+	}
 	return nil
 }
 

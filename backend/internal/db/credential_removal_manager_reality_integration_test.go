@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,6 +25,7 @@ import (
 	"time"
 
 	"github.com/ikaevus/routegate/backend/internal/agents"
+	"github.com/ikaevus/routegate/backend/internal/auth"
 	"github.com/ikaevus/routegate/backend/internal/revocations"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,56 +57,83 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, pool, in, done := preparedRemovalRealityFixture(t, strconv.Itoa(port))
-	f := dispatchGateFromPreparation(t, ctx, pool, in, "", done, agents.HashToken(token))
+	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
+	if migrator == "" {
+		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")
+	}
+	pool, admin, ownerDSN, adminDSN := newHeldRealityDatabase(t, migrator)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	const runtimeUser = "rg140_test_issuance_runtime"
+	runtime := heldTestLogin(t, ctx, admin, adminDSN, runtimeUser,
+		provisionRealityLogin(ctx, migrator, adminDSN, "--create-runtime-role", "--runtime-password-stdin"))
+	// An incomplete catalog must fail before installing any protected objects.
+	if err := InstallHeldDispatchSchema(ctx, pool, runtimeUser, t.TempDir()); !errors.Is(err, ErrExternalMigrationIncomplete) {
+		t.Fatalf("expected protected schema install to reject an incomplete catalog, got %v", err)
+	}
+	var schemaExists bool
+	if err := pool.QueryRow(ctx, "SELECT to_regnamespace('routegate_dispatch') IS NOT NULL").Scan(&schemaExists); err != nil || schemaExists {
+		t.Fatal("refused install left a protected schema or could not verify its absence", err)
+	}
+	runtimeDSN, err := url.Parse(ownerDSN)
+	if err != nil {
+		t.Fatal("cannot parse disposable PostgreSQL URL")
+	}
+	runtimeDSN.User = url.UserPassword(runtimeUser, runtime.Config().ConnConfig.Password)
+	install := exec.CommandContext(ctx, migrator, "--install-held-dispatch-schema")
+	install.Dir = "../.."
+	install.Env = []string{
+		"ROUTEGATE_MIGRATOR_DATABASE_URL=" + ownerDSN,
+		"ROUTEGATE_DATABASE_URL=" + runtimeDSN.String(),
+	}
+	if err := install.Run(); err != nil {
+		t.Fatal("dedicated migrator failed to install protected terminal schema", err)
+	}
+	if err := CheckHeldDispatchRuntimeIsolation(ctx, runtime); err != nil {
+		t.Fatal(err)
+	}
+	ctx, pool, in, done := prepareRemovalRealityFixture(t, strconv.Itoa(port), ctx, pool, cancel)
+	f := dispatchGateFromPreparation(t, ctx, pool, runtime, in, "", done, agents.HashToken(token))
 	if _, err := pool.Exec(ctx, `UPDATE agents SET capabilities=capabilities || '{"credentialRemovalV1":true,"runtimeMutationFencingV1":true}'::jsonb WHERE id=$1::uuid`, f.agent); err != nil {
 		t.Fatal(err)
 	}
 	f, authority, decision, private := signedRemovalFixtureFromGate(t, f)
 	verifier, verifierPrivate := newHeldRemovalTrafficVerifier(t, decision.Audience)
 	decision.TrafficVerifierKeyHash = verifier.KeyHash()
-	coordinator := heldRemovalCoordinator(t, f.pool, authority, verifier)
-	var database string
-	if err := f.pool.QueryRow(f.ctx, "SELECT current_database()").Scan(&database); err != nil || database != "routegate_ci" {
-		t.Fatal("requires disposable routegate_ci", err)
+	coordinatorPool := heldTestLogin(t, f.ctx, admin, adminDSN, "rg140_test_held_coordinator",
+		provisionRealityLogin(f.ctx, migrator, adminDSN, "--create-held-coordinator-role", "--held-coordinator-manager-role", runtimeUser))
+	checkHeldCoordinatorLogin(t, f.ctx, coordinatorPool)
+	coordinator := heldRemovalCoordinator(t, coordinatorPool, authority, verifier)
+	coordinatorBinary := os.Getenv("ROUTEGATE_TEST_REMOVAL_COORDINATOR_BINARY")
+	if coordinatorBinary == "" {
+		t.Fatal("disposable Reality scenario requires the Coordinator command")
 	}
-	runtime, runtimeUser := heldIssuanceRuntime(t, f)
-	// An incomplete catalog must fail before installing any protected objects.
-	if err := InstallHeldDispatchSchema(f.ctx, f.pool, runtimeUser, t.TempDir()); !errors.Is(err, ErrExternalMigrationIncomplete) {
-		t.Fatalf("expected protected schema install to reject an incomplete catalog, got %v", err)
-	}
-	var schemaExists bool
-	if err := f.pool.QueryRow(f.ctx, "SELECT to_regnamespace('routegate_dispatch') IS NOT NULL").Scan(&schemaExists); err != nil || schemaExists {
-		t.Fatal("refused install left a protected schema or could not verify its absence", err)
-	}
-	migrator := os.Getenv("ROUTEGATE_TEST_REMOVAL_MIGRATOR_BINARY")
-	if migrator == "" {
-		t.Fatal("disposable Reality scenario requires the dedicated migrator binary")
-	}
-	ownerDSN := os.Getenv("ROUTEGATE_TEST_DATABASE_URL")
-	runtimeDSN, err := url.Parse(ownerDSN)
-	if err != nil {
-		t.Fatal("cannot parse disposable PostgreSQL URL")
-	}
-	runtimeDSN.User = url.UserPassword(runtimeUser, runtime.Config().ConnConfig.Password)
-	install := exec.CommandContext(f.ctx, migrator, "--install-held-dispatch-schema")
-	install.Dir = "../.."
-	install.Env = append(os.Environ(),
-		"ROUTEGATE_MIGRATOR_DATABASE_URL="+ownerDSN,
-		"ROUTEGATE_DATABASE_URL="+runtimeDSN.String(),
-	)
-	if err := install.Run(); err != nil {
-		t.Fatal("dedicated migrator failed to install protected terminal schema", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := f.pool.Exec(ctx, "DROP SCHEMA routegate_dispatch CASCADE"); err != nil {
-			t.Error(err)
+	coordinatorDSN := *runtimeDSN
+	coordinatorCfg := coordinatorPool.Config().ConnConfig
+	coordinatorDSN.User = url.UserPassword(coordinatorCfg.User, coordinatorCfg.Password)
+	runCoordinatorCommand := func(action string, payload, receipt any, extra ...string) error {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return err
 		}
-	})
-	if err := CheckHeldDispatchRuntimeIsolation(f.ctx, runtime); err != nil {
-		t.Fatal(err)
+		cmd := exec.CommandContext(f.ctx, coordinatorBinary, append([]string{"held-coordinator", action}, extra...)...)
+		cmd.Env = []string{
+			"ROUTEGATE_HELD_COORDINATOR_DATABASE_URL=" + coordinatorDSN.String(),
+			"ROUTEGATE_HELD_COORDINATOR_AUDIENCE=" + decision.Audience,
+			"ROUTEGATE_HELD_COORDINATOR_DISPATCH_PUBLIC_KEY=" + hex.EncodeToString(private.Public().(ed25519.PublicKey)),
+			"ROUTEGATE_HELD_COORDINATOR_VERIFIER_PUBLIC_KEY=" + hex.EncodeToString(verifierPrivate.Public().(ed25519.PublicKey)),
+		}
+		cmd.Stdin = bytes.NewReader(body)
+		out, err := cmd.Output()
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(out, receipt)
+	}
+	runCoordinator := func(action string, payload, receipt any) error {
+		return runCoordinatorCommand(action, payload, receipt)
+	}
+	exportChallenge := func(challenge *revocations.RemovalTrafficChallenge) error {
+		return runCoordinatorCommand("export-traffic-challenge", nil, challenge, decision.OperationID)
 	}
 	var baseline json.RawMessage
 	var publicKey string
@@ -118,18 +149,41 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.IssueHeldRemovalDispatch(f.ctx, f.operation, f.nonce, ed25519.Sign(private, message)); err != nil {
+	var receipt revocations.HeldRemovalDispatch
+	if err := runCoordinator("issue", map[string]any{"decision": decision, "signature": ed25519.Sign(private, message)}, &receipt); err != nil ||
+		receipt.JobID != decision.ApplyJobID || receipt.VersionID != decision.CandidateVersionID {
+		t.Fatal("Coordinator command did not issue the expected held job", err)
+	}
+	var challenge revocations.RemovalTrafficChallenge
+	if err := exportChallenge(&challenge); err == nil {
+		t.Fatal("Coordinator exported a challenge before Agent evidence was committed")
+	}
+	exchangePool := heldTestLogin(t, f.ctx, admin, adminDSN, "rg140_test_agent_exchange",
+		provisionRealityLogin(f.ctx, migrator, adminDSN, "--create-held-exchange-role", "--held-exchange-manager-role", runtimeUser))
+	if err := CheckHeldExchangeLogin(f.ctx, exchangePool); err != nil {
+		t.Fatal("restricted Agent exchange login refused", err)
+	}
+	exchange := revocations.NewService(exchangePool)
+	exchangeDSN := *runtimeDSN
+	exchangeConfig := exchangePool.Config().ConnConfig
+	exchangeDSN.User = url.UserPassword(exchangeConfig.User, exchangeConfig.Password)
+	managerListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	manager := agents.NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), f.pool)
-	mux := http.NewServeMux()
-	manager.MountHeldRemoval(mux, f.svc)
-	mux.HandleFunc("POST /api/v1/agent/heartbeat", manager.Heartbeat)
-	mux.HandleFunc("GET /api/v1/agent/tasks/next", manager.NextTask)
+	managerAddr := managerListener.Addr().String()
+	_ = managerListener.Close()
+	managerURL := &url.URL{Scheme: "http", Host: managerAddr}
+	proxy := httputil.NewSingleHostReverseProxy(managerURL)
+	direct := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		direct(r)
+		r.Header.Set("X-Forwarded-Proto", "https")
+	}
 	expectRecovery := fault == "restart_failure"
 	var heartbeats, polls, claims, results, approvals, observations atomic.Int32
 	var faultInjected atomic.Bool
-	httpManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpManager := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/agent/heartbeat":
 			heartbeats.Add(1)
@@ -146,7 +200,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 						http.NotFound(w, r)
 						return
 					}
-					if err := approveRealityRecovery(f, coordinator, decision, private); err != nil {
+					if err := approveRealityRecovery(f, runCoordinator, decision, private); err != nil {
 						t.Errorf("failed to issue isolated recovery approval: %v", err)
 						w.WriteHeader(http.StatusInternalServerError)
 						return
@@ -160,7 +214,7 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 					if fault == "after_result_commit" {
 						// Commit through the real handler, then hide its acknowledgement.
 						committed := httptest.NewRecorder()
-						mux.ServeHTTP(committed, r)
+						proxy.ServeHTTP(committed, r)
 						if committed.Code != http.StatusNoContent {
 							w.WriteHeader(http.StatusInternalServerError)
 							return
@@ -172,11 +226,56 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 				}
 			}
 		}
-		mux.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r)
 	}))
 	defer httpManager.Close()
+	startHeldRealityManager(t, f.ctx, coordinatorBinary, managerAddr, runtimeDSN.String(), exchangeDSN.String(), httpManager.URL)
+	const readbackToken = "isolated-revocation-status-reader"
+	if _, err := pool.Exec(f.ctx, `INSERT INTO auth_sessions(user_id,token_hash,expires_at)
+		SELECT user_id,$2,expires_at FROM auth_sessions WHERE id=$1::uuid`, f.session, auth.TokenHash(readbackToken)); err != nil {
+		t.Fatal(err)
+	}
+	checkOperatorStatus := func(want string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(f.ctx, http.MethodGet,
+			httpManager.URL+"/api/v1/credential-revocations/accounts/"+decision.AccountID+"/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+readbackToken)
+		response, err := httpManager.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var status struct{ State, OperationID string }
+		if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&status); err != nil ||
+			response.StatusCode != http.StatusOK || status.State != want || status.OperationID != decision.OperationID {
+			t.Fatalf("operator status %d %+v, want %s: %v", response.StatusCode, status, want, err)
+		}
+	}
+	checkOperatorStatus("awaiting_confirmation")
+	certFile := filepath.Join(t.TempDir(), "manager-ca.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: httpManager.Certificate().Raw})
+	if err := os.WriteFile(certFile, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A local HTTP hop without a trusted HTTPS proxy cannot serve a claim.
+	insecure, err := http.NewRequestWithContext(f.ctx, http.MethodPost, managerURL.String()+"/api/v1/agent/credential-removals/claim", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insecure.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("Manager accepted an insecure claim: HTTP %d", res.StatusCode)
+	}
 	// Pin expected data from the real claim; the child claims again over HTTP.
-	task, err := f.svc.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
+	task, err := exchange.ClaimHeldRemoval(f.ctx, agents.HashToken(token))
 	if err != nil || task == nil {
 		t.Fatal("initial held claim", err)
 	}
@@ -211,9 +310,10 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 		t.Fatal(err)
 	}
 	child := exec.CommandContext(f.ctx, agentBinary, "-test.run=^TestCredentialRemovalRealManagerChild$", "-test.v", "-test.timeout=75s")
-	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1")
+	child.Env = append(os.Environ(), "ROUTEGATE_TEST_REMOVAL_MANAGER_CHILD=1", "SSL_CERT_FILE="+certFile)
 	child.Stdin = bytes.NewReader(wire)
 	out, err := child.CombinedOutput()
+	observedAt := time.Now().UTC()
 	t.Logf("Runner requests: heartbeat=%d generic=%d claim=%d result=%d", heartbeats.Load(), polls.Load(), claims.Load(), results.Load())
 	if err != nil {
 		t.Fatalf("isolated Agent/Reality child failed: %v\n%s", err, out)
@@ -238,7 +338,48 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
 	}
 	// Sign only after the child verified real session termination, cached UUID
 	// refusal and survivor traffic. This remains an isolated verifier fixture.
-	proof, signature := checkRemovalTerminalEvidence(t, f, decision.Audience, private, verifierPrivate, verifier)
+	reference := checkRemovalTerminalEvidence(t, f, revocations.NewService(coordinatorPool), decision.Audience, private, verifierPrivate, verifier)
+	if err := exportChallenge(&challenge); err != nil ||
+		challenge.Audience != decision.Audience || challenge.AccountID != decision.AccountID ||
+		challenge.ServerID != decision.ServerID || challenge.AgentReportDigest != reference.AgentReportDigest {
+		t.Fatal("Coordinator did not export the bound Agent result", err)
+	}
+	keyData, err := x509.MarshalPKCS8PrivateKey(verifierPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "traffic-verifier.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyData}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	challengeJSON, err := json.Marshal(challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSigner := func(timestamp time.Time, flags ...string) ([]byte, error) {
+		args := []string{"held-sign-traffic", "--key", keyPath, "--audience", decision.Audience,
+			"--operation", decision.OperationID, "--account", decision.AccountID, "--server", decision.ServerID,
+			"--observed-at", timestamp.Format(time.RFC3339Nano), "--old-session-terminated",
+			"--continuity", revocations.RemovalRemainingAccountReconnected}
+		cmd := exec.CommandContext(f.ctx, coordinatorBinary, append(args, flags...)...)
+		cmd.Env = []string{}
+		cmd.Stdin = bytes.NewReader(challengeJSON)
+		return cmd.Output()
+	}
+	if wire, err := runSigner(observedAt); err == nil || len(wire) != 0 {
+		t.Fatal("signer accepted missing cached credential observation")
+	}
+	if wire, err := runSigner(challenge.ResultReceivedAt.Add(-time.Second), "--cached-credential-rejected"); err == nil || len(wire) != 0 {
+		t.Fatal("signer accepted observation before Agent result")
+	}
+	signedJSON, err := runSigner(observedAt, "--cached-credential-rejected")
+	if err != nil {
+		t.Fatal("offline verifier refused independently observed traffic", err)
+	}
+	var signed revocations.SignedRemovalTrafficProof
+	if err := json.Unmarshal(signedJSON, &signed); err != nil {
+		t.Fatal(err)
+	}
 	var retained bool
 	if err := f.pool.QueryRow(f.ctx, `SELECT r.state='prepared' AND j.status='held_for_revocation'
  AND s.active_config_version_id=r.baseline_version_id
@@ -249,10 +390,64 @@ func runCredentialRemovalManagerAgentReality(t *testing.T, fault string) {
  JOIN servers s ON s.id=r.server_id WHERE h.operation_id=$1::uuid`, f.operation).Scan(&retained); err != nil || !retained {
 		t.Fatal("Manager did not retain exact evidence, baseline pointer and reservation", err)
 	}
-	testRemovalTerminalCommit(t, f, runtime, coordinator, decision, proof, signature, token)
+	confirm := func() (time.Time, error) {
+		var confirmedAt time.Time
+		err := runCoordinator("confirm", signed, &confirmedAt)
+		return confirmedAt, err
+	}
+	testRemovalTerminalCommit(t, f, runtime, coordinator, exchange, decision, signed.Proof, signed.Signature, token, confirm)
+	checkOperatorStatus("confirmed")
+	if err := exportChallenge(&challenge); err == nil {
+		t.Fatal("Coordinator exported a new challenge after terminal confirmation")
+	}
 }
 
-func approveRealityRecovery(f dispatchGateFixture, coordinator *revocations.HeldRemovalCoordinator, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
+func startHeldRealityManager(t *testing.T, ctx context.Context, binary, addr, runtimeURL, exchangeURL, publicURL string) {
+	t.Helper()
+	commandCtx, stop := context.WithCancel(ctx)
+	manager := exec.CommandContext(commandCtx, binary)
+	manager.Dir = "../.."
+	manager.Env = []string{
+		"ROUTEGATE_ENV=production",
+		"ROUTEGATE_HTTP_ADDR=" + addr,
+		"ROUTEGATE_PUBLIC_URL=" + publicURL,
+		"ROUTEGATE_DATABASE_MIGRATION_MODE=external",
+		"ROUTEGATE_DATABASE_URL=" + runtimeURL,
+		"ROUTEGATE_HELD_EXCHANGE_DATABASE_URL=" + exchangeURL,
+		"ROUTEGATE_MASTER_KEY_FILE=" + filepath.Join(t.TempDir(), "master.key"),
+		"ROUTEGATE_GEOIP_ENABLED=false",
+	}
+	manager.Stderr = io.Discard
+	if err := manager.Start(); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- manager.Wait() }()
+	t.Cleanup(func() { stop(); <-done })
+
+	probe := &http.Client{Timeout: 500 * time.Millisecond}
+	end := time.Now().Add(5 * time.Second)
+	for time.Now().Before(end) {
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatal("Manager startup failed", err)
+		default:
+		}
+		res, err := probe.Get("http://" + addr + "/api/admin/health")
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("Manager health route did not become ready")
+}
+
+func approveRealityRecovery(f dispatchGateFixture, submit func(string, any, any) error, dispatch revocations.RemovalDispatchDecision, signer ed25519.PrivateKey) error {
 	var evidence []byte
 	var now time.Time
 	if err := f.pool.QueryRow(f.ctx, `SELECT evidence,clock_timestamp()
@@ -276,8 +471,14 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 	if err != nil {
 		return err
 	}
-	_, err = coordinator.IssueRemovalRecoveryApproval(f.ctx, decision, ed25519.Sign(signer, message))
-	return err
+	var receipt revocations.RemovalRecoveryApproval
+	if err := submit("approve-recovery", map[string]any{"decision": decision, "signature": ed25519.Sign(signer, message)}, &receipt); err != nil {
+		return err
+	}
+	if receipt.AttemptID != decision.AttemptID || receipt.OperationID != decision.OperationID {
+		return errors.New("Coordinator command returned the wrong recovery approval")
+	}
+	return nil
 }
 
 func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
@@ -301,7 +502,7 @@ func assertRealityRecoveryRetained(t *testing.T, f dispatchGateFixture) {
 	}
 }
 
-func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) (revocations.RemovalVerificationProof, []byte) {
+func checkRemovalTerminalEvidence(t *testing.T, f dispatchGateFixture, verifierService *revocations.Service, audience string, dispatchKey, private ed25519.PrivateKey, authority revocations.RemovalVerificationAuthority) revocations.RemovalVerificationProof {
 	t.Helper()
 	var report []byte
 	var now time.Time
@@ -325,23 +526,23 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 		}
 		return ed25519.Sign(key, message)
 	}
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, sign(proof, private)); err != nil {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, sign(proof, private)); err != nil {
 		t.Fatal("valid independently signed traffic evidence refused", err)
 	}
 	dispatchAuthority, err := revocations.NewRemovalVerificationAuthority(audience, dispatchKey.Public().(ed25519.PublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, dispatchAuthority, sign(proof, dispatchKey)); !errors.Is(err, revocations.ErrPreflight) {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, dispatchAuthority, sign(proof, dispatchKey)); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("dispatch signer was allowed to verify its own operation", err)
 	}
 	otherAuthority, otherKey := newHeldRemovalTrafficVerifier(t, audience)
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, otherAuthority, sign(proof, otherKey)); !errors.Is(err, revocations.ErrPreflight) {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, otherAuthority, sign(proof, otherKey)); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("a verifier not pinned at issuance was allowed to confirm removal", err)
 	}
 	badSignature := bytes.Clone(sign(proof, private))
 	badSignature[0] ^= 1
-	if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, badSignature); !errors.Is(err, revocations.ErrPreflight) {
+	if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, proof, authority, badSignature); !errors.Is(err, revocations.ErrPreflight) {
 		t.Fatal("tampered traffic signature accepted", err)
 	}
 	for _, tc := range []struct {
@@ -369,15 +570,15 @@ FROM routegate_dispatch.removal_results WHERE operation_id=$1::uuid`, f.operatio
 		t.Run(tc.name, func(t *testing.T) {
 			changed := proof
 			tc.edit(&changed)
-			if err := f.svc.CheckHeldRemovalTerminalEvidence(f.ctx, changed, authority, sign(changed, private)); !errors.Is(err, revocations.ErrPreflight) {
+			if err := verifierService.CheckHeldRemovalTerminalEvidence(f.ctx, changed, authority, sign(changed, private)); !errors.Is(err, revocations.ErrPreflight) {
 				t.Fatal("invalid traffic observation accepted", err)
 			}
 		})
 	}
-	return proof, sign(proof, private)
+	return proof
 }
 
-func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string) {
+func testRemovalTerminalCommit(t *testing.T, f dispatchGateFixture, runtime *pgxpool.Pool, coordinator *revocations.HeldRemovalCoordinator, exchange agents.RemovalTransport, decision revocations.RemovalDispatchDecision, proof revocations.RemovalVerificationProof, signature []byte, token string, confirm func() (time.Time, error)) {
 	t.Helper()
 	var originalUUID, remainingID, stale, conflictNode string
 	var targetTokens int
@@ -456,7 +657,7 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 	for i := 0; i < 2; i++ {
 		go func() {
 			<-start
-			at, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+			at, err := confirm()
 			outcomes <- confirmation{at, err}
 		}()
 	}
@@ -466,7 +667,7 @@ WHERE r.id=$1::uuid`, f.operation, originalUUID, targetTokens).Scan(&rolledBack)
 		t.Fatal("concurrent terminal confirmation differs", first.err, second.err)
 	}
 	confirmed := first.at
-	again, err := coordinator.ConfirmHeldRemoval(f.ctx, proof, signature)
+	again, err := confirm()
 	if err != nil || confirmed.IsZero() || !again.Equal(confirmed) {
 		t.Fatal("confirmation replay rewrote its timestamp", err)
 	}
@@ -490,7 +691,7 @@ JOIN routegate_dispatch.retired_vless_credentials x ON x.operation_id=r.id
 WHERE r.id=$1::uuid`, f.operation, originalUUID, remainingID, targetTokens).Scan(&exact, &report); err != nil || !exact {
 		t.Fatal("terminal state did not agree with evidence, applied membership or subscriptions", err)
 	}
-	if err := f.svc.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
+	if err := exchange.AcceptHeldRemovalResult(f.ctx, agents.HashToken(token), decision.ApplyJobID, report); err != nil {
 		t.Fatal("exact Agent result replay failed after confirmation", err)
 	}
 	// Trigger lookups must be independent of the runtime session's search_path.

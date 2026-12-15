@@ -55,10 +55,20 @@ type RemovalRecoveryApproval struct {
 // reservation. It creates no Agent work and does not consume execution
 // authority. Exact retries preserve the original expiry, even after expiry.
 func (c *HeldRemovalCoordinator) IssueRemovalRecoveryApproval(ctx context.Context, d RemovalRecoveryDecision, signature []byte) (RemovalRecoveryApproval, error) {
+	u, ok := auth.UserFromContext(ctx)
+	actorID, err := authenticatedRevocationActor(ctx)
+	if !ok || err != nil || actorID != d.ActorID || u.SessionID != d.SessionID {
+		return RemovalRecoveryApproval{}, ErrPreflight
+	}
+	return c.SubmitRemovalRecoveryApproval(ctx, d, signature)
+}
+
+// SubmitRemovalRecoveryApproval uses the configured dispatch authority and
+// revalidates the signed actor's live session under the reservation locks.
+func (c *HeldRemovalCoordinator) SubmitRemovalRecoveryApproval(ctx context.Context, d RemovalRecoveryDecision, signature []byte) (RemovalRecoveryApproval, error) {
 	s := c.service
 	var zero RemovalRecoveryApproval
-	u, ok := auth.UserFromContext(ctx)
-	if !ok || d.ActorID != u.ID || d.SessionID != u.SessionID ||
+	if !evidenceID.MatchString(d.ActorID) || !evidenceID.MatchString(d.SessionID) ||
 		d.AttemptID == d.OperationID || d.AttemptID == d.JobID ||
 		!d.SharedRestartConsent || !validRemovalHash(d.Nonce) || !validRemovalHash(d.FailureReportDigest) ||
 		len(signature) != ed25519.SignatureSize ||
@@ -70,6 +80,10 @@ func (c *HeldRemovalCoordinator) IssueRemovalRecoveryApproval(ctx context.Contex
 			return zero, ErrPreflight
 		}
 	}
+	message, err := d.SigningBytes()
+	if err != nil || d.Audience != c.dispatch.audience || !ed25519.Verify(c.dispatch.key, message, signature) {
+		return zero, ErrPreflight
+	}
 	body, err := json.Marshal(d)
 	if err != nil {
 		return zero, err
@@ -79,21 +93,14 @@ func (c *HeldRemovalCoordinator) IssueRemovalRecoveryApproval(ctx context.Contex
 		return zero, err
 	}
 	defer tx.Rollback(ctx)
-	var locked string
-	if err := tx.QueryRow(ctx, `SELECT s.id::text FROM servers s
-JOIN vpn_credential_revocations r ON r.server_id=s.id
-WHERE r.id=$1::uuid AND s.id=$2::uuid FOR UPDATE OF s`, d.OperationID, d.ServerID).Scan(&locked); err != nil {
+	node, _, err := lockHeldRemovalServer(ctx, tx, d.OperationID)
+	if err != nil || node != d.ServerID {
 		return zero, ErrPreflight
 	}
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM vpn_credential_revocations WHERE id=$1::uuid FOR UPDATE`,
-		d.OperationID).Scan(&locked); err != nil {
+	if err := lockHeldRemovalPreparation(ctx, tx, d.OperationID, node, d.AgentID); err != nil {
 		return zero, ErrPreflight
 	}
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM agents WHERE id=$1::uuid AND server_id=$2::uuid FOR UPDATE`,
-		d.AgentID, d.ServerID).Scan(&locked); err != nil {
-		return zero, ErrPreflight
-	}
-	if err := lockRemovalDispatchActor(ctx, tx, u); err != nil {
+	if err := lockHeldRemovalSubject(ctx, tx, d.ActorID, d.SessionID); err != nil {
 		return zero, ErrPreflight
 	}
 	pinned, err := inspectPreparedRemovalIntegrity(ctx, tx, d.OperationID)
@@ -114,9 +121,7 @@ JOIN vpn_credential_removal_dispatch_authorizations a USING(operation_id)
 WHERE e.operation_id=$1::uuid`, d.OperationID).Scan(&evidence, &key, &audience, &oldNonce); err != nil {
 		return zero, ErrPreflight
 	}
-	message, err := d.SigningBytes()
-	if err != nil || audience != d.Audience || audience != c.dispatch.audience || !bytes.Equal(key, c.dispatch.key) || oldNonce == d.Nonce || len(key) != ed25519.PublicKeySize ||
-		!ed25519.Verify(ed25519.PublicKey(key), message, signature) {
+	if audience != d.Audience || !bytes.Equal(key, c.dispatch.key) || oldNonce == d.Nonce {
 		return zero, ErrPreflight
 	}
 	if _, err := VerifyRecoveryRequired(evidence, held.binding); err != nil {
@@ -167,7 +172,7 @@ AND ($3='' OR EXISTS(SELECT 1 FROM routegate_dispatch.removal_recovery_approvals
  WHERE p.attempt_id=NULLIF($3,'')::uuid AND p.operation_id=$2::uuid AND p.expires_at<=clock_timestamp()))
 RETURNING attempt_id::text,operation_id::text,created_at,expires_at`,
 		d.AttemptID, d.OperationID, d.PreviousAttemptID, d.Nonce, body, signature, expires,
-		u.SessionID, d.AgentID, d.AgentGeneration).Scan(&result.AttemptID, &result.OperationID, &result.RecordedAt, &result.ExpiresAt)
+		d.SessionID, d.AgentID, d.AgentGeneration).Scan(&result.AttemptID, &result.OperationID, &result.RecordedAt, &result.ExpiresAt)
 	if err != nil {
 		return zero, ErrPreflight
 	}

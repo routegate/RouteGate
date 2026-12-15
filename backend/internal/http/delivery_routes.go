@@ -16,8 +16,8 @@ import (
 	"github.com/ikaevus/routegate/backend/internal/updates"
 )
 
-func NewRootHandler(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) stdhttp.Handler {
-	base := NewRouter(cfg, logger, pool)
+func NewRootHandler(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, exchange agents.RemovalTransport) stdhttp.Handler {
+	base := NewRouter(cfg, logger, pool, exchange)
 	mux := stdhttp.NewServeMux()
 
 	authRepo := auth.NewRepository(pool)

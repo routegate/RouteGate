@@ -14,7 +14,7 @@ import (
 
 var ErrRemovalExchangeRejected = errors.New("credential removal exchange rejected")
 
-// RemovalTransport must use the isolated coordinator connection. The regular
+// RemovalTransport uses a dedicated exchange connection. The regular
 // Agent task repository does not have access to held-removal claims or results.
 type RemovalTransport interface {
 	ClaimHeldRemoval(context.Context, string) (*AgentDeliveryTask, error)
@@ -27,10 +27,21 @@ type RemovalTransport interface {
 // Call during setup, before the mux can serve requests.
 func (h *Handler) MountHeldRemoval(mux *http.ServeMux, transport RemovalTransport) {
 	h.removal = transport
-	mux.HandleFunc("POST /api/v1/agent/credential-removals/claim", h.NextHeldRemoval)
-	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/result", h.CompleteHeldRemoval)
-	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-approval", h.ReadHeldRemovalRecoveryApproval)
-	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-observation", h.CompleteHeldRemovalRecoveryObservation)
+	mux.HandleFunc("POST /api/v1/agent/credential-removals/claim", requireHeldExchangeHTTPS(h.NextHeldRemoval))
+	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/result", requireHeldExchangeHTTPS(h.CompleteHeldRemoval))
+	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-approval", requireHeldExchangeHTTPS(h.ReadHeldRemovalRecoveryApproval))
+	mux.HandleFunc("POST /api/v1/agent/credential-removals/{job_id}/recovery-observation", requireHeldExchangeHTTPS(h.CompleteHeldRemovalRecoveryObservation))
+}
+
+func requireHeldExchangeHTTPS(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !httpx.RequestUsesHTTPS(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			httpx.WriteJSON(w, http.StatusForbidden, httpx.Error("https_required", "Credential removal requires HTTPS."))
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (h *Handler) NextHeldRemoval(w http.ResponseWriter, r *http.Request) {

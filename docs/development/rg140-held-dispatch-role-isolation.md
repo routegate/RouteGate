@@ -2,7 +2,7 @@
 
 Status: **security prerequisite / NO-GO for executable dispatch**, November 2026.
 
-## Deployment boundary at the 5 December 2026 checkpoint
+## Deployment boundary at the 10 December 2026 checkpoint
 
 The dedicated migrator installs the protected schema atomically after checking
 the canonical migration catalog through both database connections. The
@@ -11,19 +11,185 @@ disposable PostgreSQL/systemd rehearsal uses the existing Coordinator,
 independent dispatch and traffic-verification keys, and an explicitly
 mounted Agent exchange. See [CI on `4baf00e8`](https://github.com/routegate/RouteGate/actions/runs/47458934125).
 
-Production activation is still blocked. The production Manager router omits
-the held exchange. The rehearsal uses the database owner pool on the trusted
-side. The issuance function relies on its caller to verify the signature
-before invoking the SQL writer. Granting ordinary Manager or an Agent-facing
-exchange login access to that writer would cross the approval boundary.
+Production activation requires deployment acceptance. In the disposable
+rehearsal the Coordinator uses its own login to issue a held operation,
+approve recovery observation and confirm
+retirement. The login can read the configuration needed to recheck the
+candidate. It can append recovery approvals and invoke the protected issue
+and confirmation functions. The write functions stamp the originating
+database session and transaction into their immutable receipts. Direct
+writes to runtime tables, issue and confirmation receipts, and Agent results
+are denied.
 
-Before enabling the production path, provision the trust anchors and separate
-the Agent exchange login from the trusted issuance and terminal writers.
-Acceptance must exercise deny-by-default access from both ordinary Manager
-and the exchange login, followed by the existing signed issue, Agent result,
-independent verification and terminal replay scenario with the deployed
-identities. Keep the protected schema outside the numbered migration catalog
-until the deployment arrangement is accepted.
+The disposable HTTP and Reality rehearsals give the Agent exchange a separate
+login. It can read the columns needed for exchange and append claims, results
+and recovery observations. Two restricted functions take the Agent and human
+locks required for delivery. The login has no UPDATE grant on the locked
+tables and cannot execute the issuance or confirmation writers or insert
+recovery approvals. Ordinary Manager stays outside the protected schema.
+
+The dedicated migrator provisions both logins after the protected schema has
+been installed by the database owner. Run the role command as the PostgreSQL
+administrator, following the same separation as Manager runtime role
+provisioning. Supply the existing Manager role name and a previously
+preserved 64-character hexadecimal password from a restricted file.
+The command reads the password on stdin and activates SCRAM authentication
+after applying the grants. It refuses an existing role or PUBLIC grants
+that would widen either role's privileges.
+
+```sh
+cd /opt/routegate-manager
+runuser -u postgres -- env -i PATH=/usr/bin:/bin \
+  'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
+  /usr/local/bin/routegate-migrate --create-held-exchange-role routegate_agent_exchange \
+  --held-exchange-manager-role routegate_runtime < exchange-password
+runuser -u postgres -- env -i PATH=/usr/bin:/bin \
+  'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
+  /usr/local/bin/routegate-migrate --create-held-coordinator-role routegate_held_coordinator \
+  --held-coordinator-manager-role routegate_runtime < coordinator-password
+```
+
+The exchange login can read relevant columns across rows and append exchange
+evidence directly. The Coordinator login belongs exclusively to the service
+that validates operator signatures and independently signed traffic proof.
+The SQL writers trust that service to verify the signatures. Provisioning
+requires the protected schema from the matching release build.
+
+The shipped Manager binary has a separate local command mode for the
+Coordinator. Use it from a restricted operator service account with the
+following environment variables supplied by deployment configuration.
+
+| Variable | Value |
+| --- | --- |
+| `ROUTEGATE_HELD_COORDINATOR_DATABASE_URL` | Restricted Coordinator PostgreSQL connection |
+| `ROUTEGATE_HELD_COORDINATOR_AUDIENCE` | Deployment UUID |
+| `ROUTEGATE_HELD_COORDINATOR_DISPATCH_PUBLIC_KEY` | Ed25519 operator-approval public key, 64 hex characters |
+| `ROUTEGATE_HELD_COORDINATOR_VERIFIER_PUBLIC_KEY` | Independent Ed25519 traffic-verification public key, 64 hex characters |
+
+```sh
+routegate-manager held-coordinator issue < signed-dispatch.json
+routegate-manager held-coordinator approve-recovery < signed-recovery.json
+routegate-manager held-coordinator confirm < signed-traffic-proof.json
+```
+
+Each invocation reads one bounded JSON object. Use `decision` for dispatch
+and recovery, or `proof` for confirmation, plus a base64-encoded
+`signature`. The signers retain their private keys and use the existing
+domain-separated signed payloads. The command reuses the existing receipt
+and replay checks. Issuance and recovery revalidate the signed actor's live
+Manager session and permissions under the operation locks.
+
+The disposable CI run invokes this command for issuance, recovery approval
+and independent terminal confirmation. For a protected deployment,
+`ROUTEGATE_HELD_EXCHANGE_DATABASE_URL` enables the Agent routes on Manager.
+Use the restricted exchange login on the same PostgreSQL endpoint as the
+ordinary runtime login. Manager requires external migrations, a loopback
+HTTP listener and an HTTPS public URL. It verifies the exchange credentials
+before starting the HTTP listener. Leave the variable unset for the default
+deployment.
+
+The TLS-terminating proxy must replace `X-Forwarded-Proto` with the incoming
+scheme on its loopback connection, as the shipped nginx template does.
+Manager advertises credential removal on the HTTPS heartbeat and requires
+HTTPS for claims, results and recovery. An Agent with both
+`experimental_runtime_mutation_fencing` and
+`experimental_credential_removal` uses the configured HTTPS Manager URL
+without following redirects. Recovery also requires the existing pinned
+audience, approval public key and Agent generation.
+
+The disposable acceptance uses the shipped Manager process behind an HTTPS
+reverse proxy. Each scenario starts with a fresh PostgreSQL database owned by
+an unprivileged migration login. The PostgreSQL administrator provisions
+Manager, Coordinator and Agent exchange logins through the migrator. The
+Manager login prepares and stages revocation. Coordinator signs nothing
+itself and uses the independent proofs supplied by the test signers.
+
+With the protected exchange configured, Manager also mounts the operator API
+under `/api/v1/credential-revocations`. Every request requires HTTPS and an
+active human super-admin session with `system:manage`, `configs:apply` and
+`vpn_users:disable`.
+
+| Request | Input and outcome |
+| --- | --- |
+| `GET /api/v1/credential-revocations/accounts/{id}/status` | Read the exact applied baseline for preparation, or the current operation and its stage. Confirmation requires a verified operation and its candidate still applied. |
+| `POST /api/v1/credential-revocations` | Supply `accountId`, `serverId`, `baselineVersionId`, `baselineHash` and `sharedProcessRestartAcknowledged: true`. Manager prepares the operation and returns its ID. |
+| `GET /api/v1/credential-revocations/{id}/preview` | Read the bound baseline, candidate and runtime hashes. |
+| `POST /api/v1/credential-revocations/{id}/stage` | Supply the reviewed `candidateHash` and `confirmSharedProcessRestart: true`. Manager returns the unsigned, session-bound decision with its approval expiry. The same live session can retrieve it again before expiration. |
+| `POST /api/v1/credential-revocations/{id}/cancel` | Cancel a prepared operation before issuance. |
+
+In an enabled deployment, the account’s **Settings** page offers the same
+workflow. The operator reviews the candidate and explicitly approves the
+shared restart, then downloads the short-lived unsigned decision. The page
+can resume a prepared operation after reload. It waits for the authoritative
+status before displaying confirmed removal.
+
+On the independent signing host, run the shipped local command under the
+approval role. Use a deployment-pinned audience and traffic verifier public
+key. Take the operation, account, server and candidate hash from the
+independent review. The command requires a separate confirmation of the
+shared restart and refuses an expired or mismatched draft.
+
+```sh
+umask 077
+routegate-manager held-sign-dispatch --key /path/to/dispatch-approval.pem \
+  --audience "$deployment_uuid" --verifier-public-key "$traffic_verifier_public_hex" \
+  --operation "$reviewed_operation_id" --account "$reviewed_account_id" \
+  --server "$reviewed_server_id" --candidate-hash "$reviewed_candidate_hash" \
+  --confirm-shared-restart < unsigned-decision.json > signed-dispatch.json
+```
+
+The key file must be an Ed25519 PKCS#8 PEM file owned by the approval role
+with owner-only permissions, such as mode `0600`. The command signs locally
+and needs no database or network access. Submit the resulting file from the
+separate Coordinator role using `held-coordinator issue`. Staging alone
+creates no Agent job. CI exercises the handoff from Manager's HTTPS API
+through the local signer to the restricted Coordinator command.
+
+### Independent traffic verification
+
+Before issuing the job, the independent verifier opens and holds a working
+target VPN session and retains the target's existing client configuration.
+After the Agent result arrives, the Coordinator exports its signed-proof
+inputs. The export contains the exact report digest, target IDs, result
+receipt time, expected continuity check and pinned verifier key hash.
+
+```sh
+umask 077
+routegate-manager held-coordinator export-traffic-challenge "$operation_id" > traffic-challenge.json
+```
+
+Check that the held target session ended. After the receipt time, actually try
+to reconnect to the same node using the cached target credential. Verify a
+fresh connection for a remaining account, or verify that the listener is
+healthy with no VLESS accounts when the challenge requires an empty listener.
+Record the time of the last observation in RFC 3339. Keep the Manager and
+verifier clocks synchronized. Coordinator needs the signed proof within two
+minutes of that observation.
+
+On the separate verifier host, sign only the observations you made. Supply
+the deployment and target IDs from the verification plan and use the key that
+was pinned at issuance. This command records manual observations. It does
+not run client probes or treat the Agent's success report as traffic evidence.
+
+```sh
+umask 077
+routegate-manager held-sign-traffic --key /path/to/traffic-verifier.pem \
+  --audience "$deployment_uuid" --operation "$operation_id" \
+  --account "$reviewed_account_id" --server "$reviewed_server_id" \
+  --observed-at "$observed_at_rfc3339" \
+  --old-session-terminated --cached-credential-rejected \
+  --continuity "$observed_continuity" < traffic-challenge.json > signed-traffic-proof.json
+```
+
+Use `remaining_account_reconnected` or `empty_listener_verified` according to
+the check actually completed. Send only the signed proof to Coordinator and
+run `held-coordinator confirm < signed-traffic-proof.json` there. Keep the
+verifier key and VPN credentials on the verifier host. Coordinator reloads
+the exact result and commits the terminal state only after verification.
+
+Production acceptance still requires deployment of the protected identities,
+keys and HTTPS proxy, with validation of the full lifecycle in that topology.
+The protected schema stays outside the numbered migration catalog.
 
 ## Historical integration checkpoint — 23 November 2026
 

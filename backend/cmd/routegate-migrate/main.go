@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/ikaevus/routegate/backend/internal/db"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Explicit opt-in one-shot migrator, shipped with the matching Manager and SQL.
@@ -25,15 +26,39 @@ func main() {
 	checkConnections := flag.Bool("check-connections", false, "verify both independent database identities and runtime grants without applying migrations")
 	initialize := flag.Bool("initialize-schema", false, "apply canonical schema using only the explicit database owner connection, before runtime provisioning")
 	installDispatch := flag.Bool("install-held-dispatch-schema", false, "install the protected revocation schema on an externally migrated database")
+	exchangeRole := flag.String("create-held-exchange-role", "", "create a new held Agent exchange login and read its 64-character hex password from stdin")
+	exchangeManager := flag.String("held-exchange-manager-role", "", "with --create-held-exchange-role only: name of the existing independent Manager PostgreSQL role")
+	coordinatorRole := flag.String("create-held-coordinator-role", "", "create a new trusted Coordinator login and read its 64-character hex password from stdin")
+	coordinatorManager := flag.String("held-coordinator-manager-role", "", "with --create-held-coordinator-role only: name of the existing independent Manager PostgreSQL role")
 	passwordStdin := flag.Bool("runtime-password-stdin", false, "with --create-runtime-role only: read a preserved 64-character hex password from stdin and atomically enable LOGIN")
 	flag.Parse()
-	requested := false
+	requested, exchangeRequested, coordinatorRequested := false, false, false
+	exchangeManagerSpecified, coordinatorManagerSpecified := false, false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "create-runtime-role" {
 			requested = true
 		}
+		if f.Name == "create-held-exchange-role" {
+			exchangeRequested = true
+		}
+		if f.Name == "held-exchange-manager-role" {
+			exchangeManagerSpecified = true
+		}
+		if f.Name == "create-held-coordinator-role" {
+			coordinatorRequested = true
+		}
+		if f.Name == "held-coordinator-manager-role" {
+			coordinatorManagerSpecified = true
+		}
 	})
-	if (*checkConversion && (requested || *initialize || *installDispatch || *checkOnly || *checkConnections)) || (*installDispatch && (requested || *initialize || *checkOnly || *checkConnections)) || (*passwordStdin && !requested) || (*initialize && (requested || *checkOnly || *checkConnections)) || flag.NArg() != 0 || (requested && (*runtimeRole == "" || *checkOnly || *checkConnections)) || (*checkOnly && *checkConnections) {
+	modes := 0
+	for _, enabled := range []bool{requested, exchangeRequested, coordinatorRequested, *checkConversion, *initialize, *installDispatch, *checkOnly, *checkConnections} {
+		if enabled {
+			modes++
+		}
+	}
+	if modes > 1 || (*passwordStdin && !requested) || flag.NArg() != 0 || (requested && *runtimeRole == "") || exchangeManagerSpecified != exchangeRequested || (exchangeRequested && (*exchangeRole == "" || *exchangeManager == "")) ||
+		coordinatorManagerSpecified != coordinatorRequested || (coordinatorRequested && (*coordinatorRole == "" || *coordinatorManager == "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -45,6 +70,16 @@ func main() {
 		err = initializeSchema(ctx, logger)
 	} else if *installDispatch {
 		err = runMode(ctx, logger, false, true)
+	} else if exchangeRequested || coordinatorRequested {
+		var password string
+		password, err = readRolePassword(os.Stdin)
+		if err == nil {
+			if coordinatorRequested {
+				err = createHeldRole(ctx, logger, *coordinatorManager, *coordinatorRole, password, db.ProvisionHeldCoordinatorLogin)
+			} else {
+				err = createHeldRole(ctx, logger, *exchangeManager, *exchangeRole, password, db.ProvisionHeldExchangeLogin)
+			}
+		}
 	} else if *checkConversion {
 		err = checkConversionTarget(ctx, os.Stdin)
 	} else if *checkConnections {
@@ -54,12 +89,7 @@ func main() {
 	} else if requested {
 		var password string
 		if *passwordStdin {
-			var input []byte
-			input, err = io.ReadAll(io.LimitReader(os.Stdin, 66))
-			password = strings.TrimSuffix(string(input), "\n")
-			if err == nil && len(password) != 64 {
-				err = errors.New("runtime password stdin requires exactly 64 hex characters")
-			}
+			password, err = readRolePassword(os.Stdin)
 		}
 		if err == nil {
 			err = createRuntimeRole(ctx, logger, *runtimeRole, password)
@@ -71,6 +101,36 @@ func main() {
 		logger.Error("dedicated migration stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func readRolePassword(in io.Reader) (string, error) {
+	input, err := io.ReadAll(io.LimitReader(in, 66))
+	if err != nil {
+		return "", err
+	}
+	password := strings.TrimSuffix(string(input), "\n")
+	if len(password) != 64 {
+		return "", errors.New("role password stdin requires exactly 64 hex characters")
+	}
+	return password, nil
+}
+
+func createHeldRole(ctx context.Context, logger *slog.Logger, runtimeRole, name, password string,
+	provision func(context.Context, *pgxpool.Pool, string, string, string, string) error) error {
+	adminURL := os.Getenv("ROUTEGATE_MIGRATOR_DATABASE_URL")
+	if adminURL == "" {
+		return errors.New("ROUTEGATE_MIGRATOR_DATABASE_URL is required for role provisioning")
+	}
+	admin, err := db.Connect(ctx, adminURL, logger)
+	if err != nil {
+		return err
+	}
+	defer admin.Close()
+	if err := provision(ctx, admin, runtimeRole, "migrations", name, password); err != nil {
+		return err
+	}
+	logger.Info("created protected revocation role", "role", name)
+	return nil
 }
 
 func createRuntimeRole(ctx context.Context, logger *slog.Logger, name, password string) error {

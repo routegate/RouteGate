@@ -5,8 +5,8 @@ IFS=$'\n\t'
 umask 077
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-TRUST_REPOSITORY="ikaevus/RouteGate"
-TRUST_SIGNER_WORKFLOW="ikaevus/RouteGate/.github/workflows/release.yml"
+TRUST_REPOSITORY="routegate/RouteGate"
+TRUST_SIGNER_WORKFLOW="${TRUST_REPOSITORY}/.github/workflows/release.yml"
 TRUST_PREDICATE_TYPE="https://slsa.dev/provenance/v1"
 TARGET_OS="linux"
 
@@ -78,8 +78,8 @@ Usage:
     [--role auto|management|vpn|hybrid]
 
 Trust policy is fixed in this executable:
-  repository: ikaevus/RouteGate
-  signer workflow: ikaevus/RouteGate/.github/workflows/release.yml
+  repository: routegate/RouteGate
+  signer workflow: routegate/RouteGate/.github/workflows/release.yml
   predicate type: https://slsa.dev/provenance/v1
 
 The verify command performs no release discovery, artifact download, or host

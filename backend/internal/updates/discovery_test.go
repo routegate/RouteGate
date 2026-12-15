@@ -47,7 +47,7 @@ func TestOfficialReleaseDiscoverySelectsRequiredPlatformAssets(t *testing.T) {
 	called := 0
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		called++
-		if req.URL.String() != officialLatestReleaseEndpoint {
+		if req.URL.String() != "https://api.github.com/repos/routegate/RouteGate/releases/latest" {
 			t.Fatalf("request URL = %q", req.URL.String())
 		}
 		if req.Header.Get("User-Agent") != "RouteGate-Manager" || req.Header.Get("Accept") != "application/vnd.github+json" {

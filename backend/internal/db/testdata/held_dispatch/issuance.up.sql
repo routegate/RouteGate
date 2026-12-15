@@ -16,6 +16,7 @@ CREATE TABLE routegate_dispatch.held_removals (
  verifier_key bytea NOT NULL CHECK (octet_length(verifier_key)=32),
  traffic_verifier_key bytea NOT NULL CHECK (octet_length(traffic_verifier_key)=32 AND traffic_verifier_key<>verifier_key),
  writer_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+ writer_session name NOT NULL DEFAULT session_user,
  issued_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 REVOKE ALL ON TABLE routegate_dispatch.held_removals FROM PUBLIC;
@@ -37,7 +38,7 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_t
   JOIN public.vpn_credential_revocations r ON r.id=h.operation_id
   JOIN public.vpn_credential_removal_dispatch_stages s ON s.operation_id=h.operation_id
   JOIN public.vpn_credential_removal_dispatch_authorizations a ON a.operation_id=h.operation_id
-  WHERE session_user=current_user
+  WHERE h.writer_session=session_user
     AND h.writer_xid=pg_current_xact_id_if_assigned()
     AND h.server_id=node AND r.server_id=node AND r.state='prepared'
     AND h.version_id=s.candidate_version_id AND h.job_id=s.apply_job_id
@@ -127,16 +128,53 @@ REVOKE ALL ON FUNCTION public.routegate_hold_dispatched_revocation() FROM PUBLIC
 CREATE TRIGGER rg176_retain_reservation BEFORE UPDATE OF state ON public.vpn_credential_revocations
  FOR EACH ROW EXECUTE FUNCTION public.routegate_hold_dispatched_revocation();
 
--- The caller verifies the signed decision under the server lock before
--- invoking this writer. Keep it invoker-only until coordinator authority
--- can be granted without bypassing signature verification.
+-- Acquire the same server row used by normal configuration writers. The
+-- Coordinator can only acquire it for an existing revocation operation.
+CREATE FUNCTION routegate_dispatch.lock_held_server(op uuid)
+RETURNS TABLE (server_id uuid, next_version integer)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+ SELECT s.id,s.next_config_version FROM public.servers s
+ JOIN public.vpn_credential_revocations r ON r.server_id=s.id
+ WHERE r.id=op FOR UPDATE OF s;
+$$;
+
+-- Called under the server lock. Recheck the bound preparation and Agent
+-- while keeping direct UPDATE privileges out of the Coordinator login.
+CREATE FUNCTION routegate_dispatch.lock_held_preparation(op uuid, node uuid, expected_agent uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+ PERFORM r.id FROM public.vpn_credential_revocations r
+ WHERE r.id=op AND r.server_id=node AND r.agent_id=expected_agent FOR UPDATE;
+ IF NOT FOUND THEN RETURN false; END IF;
+ PERFORM a.id FROM public.agents a WHERE a.id=expected_agent AND a.server_id=node FOR UPDATE;
+ RETURN FOUND;
+END; $$;
+
+-- Keep permission and session changes serialized with the delivery decision.
+-- The caller checks the locked subject with the same predicate as issuance.
+CREATE FUNCTION routegate_dispatch.lock_held_subject(actor_id uuid, session_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+ LOCK TABLE public.user_roles,public.roles,public.role_permissions,public.permissions IN SHARE MODE;
+ PERFORM u.id FROM public.users u JOIN public.auth_sessions s ON s.user_id=u.id
+ WHERE u.id=actor_id AND s.id=session_id FOR SHARE OF u,s;
+ RETURN FOUND;
+END; $$;
+
+REVOKE ALL ON FUNCTION routegate_dispatch.lock_held_server(uuid),
+ routegate_dispatch.lock_held_preparation(uuid,uuid,uuid),
+ routegate_dispatch.lock_held_subject(uuid,uuid) FROM PUBLIC;
+
+-- Coordinator verifies the signed decision under the server lock before
+-- invoking this writer with its dedicated trusted login.
 CREATE FUNCTION routegate_dispatch.issue_held_removal(
     op uuid, node uuid, next_version integer, signed_digest bytea,
     candidate uuid, apply_job uuid, actor uuid, actor_session uuid,
     deployment uuid, signing_key bytea, traffic_key bytea
 )
 RETURNS TABLE(version_id uuid, job_id uuid, version_number integer)
-LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
     receipt routegate_dispatch.held_removals%ROWTYPE;
 BEGIN

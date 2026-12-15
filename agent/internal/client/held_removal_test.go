@@ -89,3 +89,27 @@ func TestHeldRemovalRecoveryApprovalRefusesUnexpectedResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovalRunnerClientRequiresHTTPSWithoutRedirects(t *testing.T) {
+	cleartext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("protected client sent a cleartext request")
+	}))
+	defer cleartext.Close()
+	if err := NewWithRequiredHTTPS(cleartext.URL).doJSON(context.Background(), http.MethodPost,
+		"/api/v1/agent/heartbeat", "test-token", nil, nil); err == nil {
+		t.Fatal("cleartext Manager request accepted")
+	}
+	manager := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Error("missing initial HTTPS authorization")
+		}
+		http.Redirect(w, r, cleartext.URL, http.StatusTemporaryRedirect)
+	}))
+	defer manager.Close()
+	c := NewWithRequiredHTTPS(manager.URL)
+	c.httpClient.Transport = manager.Client().Transport
+	if err := c.doJSON(context.Background(), http.MethodPost, "/api/v1/agent/heartbeat",
+		"test-token", nil, nil); err == nil {
+		t.Fatal("redirect treated as successful heartbeat")
+	}
+}

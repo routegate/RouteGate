@@ -114,7 +114,7 @@ func (s *Service) IssuePreparedRemovalDispatchApproval(ctx context.Context, in P
 		return result,nil
 	}
 	if err != pgx.ErrNoRows { return zero, ErrPreflight }
-	expiry := now.Add(2*time.Minute)
+	expiry := now.Add(removalDispatchApprovalLifetime)
 	if sessionExpiry.Before(expiry) { expiry=sessionExpiry }
 	if !expiry.After(now) { return zero, ErrPreflight }
 	nonce := make([]byte,32)

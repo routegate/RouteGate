@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	officialLatestReleaseEndpoint = "https://api.github.com/repos/ikaevus/RouteGate/releases/latest"
+	officialReleaseRepository     = "routegate/RouteGate"
+	officialLatestReleaseEndpoint = "https://api.github.com/repos/" + officialReleaseRepository + "/releases/latest"
 	discoveryHTTPTimeout          = 5 * time.Second
 	maxReleaseResponseBytes      = 128 * 1024
 	maxReleaseAssets             = 64

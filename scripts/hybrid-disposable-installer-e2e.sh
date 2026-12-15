@@ -9,8 +9,11 @@ die() { log "ERROR: $*" >&2; exit 1; }
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_TEMP:-} == /home/runner/work/_temp && $EUID != 0 &&
-   $(lsb_release -rs) == 24.04 && $(dpkg --print-architecture) == amd64 && $# == 1 ]] ||
+   $(lsb_release -rs) == 24.04 && $(dpkg --print-architecture) == amd64 ]] ||
   die "A dedicated Ubuntu 24.04 amd64 GitHub-hosted runner is required."
+[[ $# == 1 || ( $# == 2 && ${2:-} == --signed-upgrade ) ]] ||
+  die "Usage: ${0##*/} DIST [--signed-upgrade]"
+upgrade_options=("${@:2}")
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 dist=$(cd -- "$1" && pwd)
@@ -33,6 +36,13 @@ jq -e --arg commit "$(git -C "$root" rev-parse HEAD)" --arg version "$version" \
   '.commit == $commit and .version == $version' "$dist/release-manifest.json" >/dev/null
 (cd "$dist" && sha256sum --status -c SHA256SUMS && sha256sum --status -c INSTALLER_SHA256SUMS)
 bundle_sha=$(sha256sum "$dist/$bundle_name" | awk '{print $1}')
+upgrade_dist="$dist/update-rehearsal"
+upgrade_version=v0.2.0
+python3 "$root/scripts/release_manifest.py" verify \
+  --manifest "$upgrade_dist/release-manifest.json" --artifacts-dir "$upgrade_dist"
+jq -e --arg commit "$(git -C "$root" rev-parse HEAD)" --arg version "$upgrade_version" \
+  '.commit == $commit and .version == $version' "$upgrade_dist/release-manifest.json" >/dev/null
+(cd "$upgrade_dist" && sha256sum --status -c SHA256SUMS)
 
 for path in /etc/routegate /var/lib/routegate-installer /usr/local/bin/routegate-manager \
   /usr/local/bin/routegate-agent /etc/nginx/sites-available/routegate; do
@@ -281,4 +291,5 @@ server_id=$(sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config")
 printf '%s\n' "$server_id" >"$work/server.id"
 sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted ROUTEGATE_E2E_ISOLATED=1 \
   PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/remote-node-vpn-e2e.py" \
-  --work-dir "$work" --manager http://127.0.0.1:8080 --hybrid
+  --work-dir "$work" --manager http://127.0.0.1:8080 --hybrid \
+  --upgrade-dir "$upgrade_dist" "${upgrade_options[@]}"

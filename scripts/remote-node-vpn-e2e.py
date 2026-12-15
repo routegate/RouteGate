@@ -24,6 +24,7 @@ TARGET = "reality-target.routegate.test"
 BAD_TARGET = "nx.routegate.invalid"
 HYBRID_DOMAIN = "routegate-hybrid-ci.invalid"
 MARKER = b"routegate-real-reality-data-plane\n"
+STREAM_CHUNK = b"routegate-reality-stream\n"
 
 
 def require(condition, message):
@@ -100,6 +101,41 @@ def verify_client_binding(client, active):
         raise RuntimeError("Cannot verify applied Reality key pair") from None
 
 
+INSTALL_STAGES = frozenset({
+    "detect_platform", "check_existing_installation", "configure_repository",
+    "refresh_package_index", "install_package", "verify_binary", "verify_service",
+})
+INSTALL_FAILURE_CODES = frozenset({
+    "installation_failed", "unsupported_installation_task", "unsupported_installation_operation",
+    "unsupported_platform", "unsupported_distribution", "unsupported_architecture",
+    "platform_detection_failed", "config_inspection_failed", "repository_configuration_failed",
+    "signing_key_download_failed", "signing_key_download_timeout", "signing_key_conflict",
+    "repository_source_conflict", "package_index_refresh_failed", "package_installation_failed",
+    "pinned_package_unavailable", "package_fetch_failed", "package_dpkg_failed",
+    "service_start_guard_failed", "service_start_guard_cleanup_failed",
+    "package_default_config_cleanup_failed", "service_stop_disable_failed", "service_handoff_failed",
+    "service_not_inactive", "service_not_disabled", "service_handoff_verification_failed",
+    "installed_binary_not_found", "binary_verification_failed", "binary_version_unavailable",
+    "installed_binary_version_mismatch", "service_verification_failed",
+})
+
+
+def installation_failure_diagnostic(job):
+    payload = job.get("resultPayload")
+    stages = payload.get("stages") if isinstance(payload, dict) else None
+    if isinstance(stages, list):
+        for stage in stages[:12]:
+            if not isinstance(stage, dict) or stage.get("status") != "failed":
+                continue
+            name, code = stage.get("stage"), stage.get("code")
+            if isinstance(name, str) and name in INSTALL_STAGES and isinstance(code, str) and code in INSTALL_FAILURE_CODES:
+                return f" (install_stage={name}, install_code={code})"
+    code = job.get("errorMessage")
+    if isinstance(code, str) and code in INSTALL_FAILURE_CODES:
+        return f" (install_code={code})"
+    return " (install_code=unclassified)"
+
+
 class API:
     def __init__(self, manager, token):
         self.manager, self.token = manager, token
@@ -131,7 +167,9 @@ class API:
             last_status = status if status in ("pending", "queued", "in_progress", "running",
                                                 "succeeded", "failed") else "unrecognized"
             if status in ("succeeded", "failed"):
-                require(status == expected, f"Job ended {status}; expected {expected}")
+                if status != expected:
+                    diagnostic = installation_failure_diagnostic(job) if phase == "install" else ""
+                    raise RuntimeError(f"Job ended {status}; expected {expected}{diagnostic}")
                 return job
             time.sleep(1)
         # Only allowlisted phase names are emitted; never print journal content.
@@ -181,16 +219,16 @@ class API:
             f"repository_source={source})")
 
 
-def run(*args):
+def run(*args, timeout=30):
     # Fixed labels only: argv, stdout and stderr can contain credentials.
     phase = {("openssl", "req"): "tls_fixture",
              ("systemctl", "show"): "runtime_state",
              ("sing-box", "check"): "client_config_check",
              ("curl", "--fail"): "reality_traffic"}.get(tuple(args[:2]), "local_command")
     try:
-        result = subprocess.run(args, capture_output=True, timeout=30, check=False)
+        result = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"Local command timed out (phase={phase}, budget=30s)") from None
+        raise RuntimeError(f"Local command timed out (phase={phase}, budget={timeout}s)") from None
     require(result.returncode == 0,
             f"Local command failed (phase={phase}, exit_code={result.returncode}; private diagnostics suppressed)")
     return result.stdout
@@ -270,6 +308,16 @@ def active_hash():
 
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/through-reality-stream":
+            self.send_response(200)
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(STREAM_CHUNK)
+                    time.sleep(0.2)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         self.send_response(200)
         self.send_header("Content-Length", str(len(MARKER)))
         self.end_headers()
@@ -284,6 +332,32 @@ def traffic(port, proxy_port=10808):
                "--noproxy", "", "--socks5-hostname", f"127.0.0.1:{proxy_port}",
                f"http://127.0.0.1:{port}/through-reality")
     require(body == MARKER, "VPN traffic did not reach the isolated origin")
+
+
+def start_reality_stream(stack, work, port):
+    output = work / "reality-update-stream"
+    sink = stack.enter_context(output.open("xb"))
+    # One HTTP transfer, one VLESS connection, and no retries. The caller keeps
+    # this process and its origin socket alive across both update attempts.
+    stream = subprocess.Popen(
+        ["curl", "-q", "--fail", "--silent", "--no-buffer", "--max-time", "720",
+         "--connect-timeout", "10", "--noproxy", "", "--socks5-hostname", "127.0.0.1:10808",
+         f"http://127.0.0.1:{port}/through-reality-stream"],
+        stdout=sink, stderr=subprocess.DEVNULL,
+    )
+    stack.callback(stop, stream)
+    return stream, output
+
+
+def require_stream_progress(stream, output):
+    previous = output.read_bytes().count(STREAM_CHUNK)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        require(stream.poll() is None, "Open VLESS connection disconnected during the Hybrid rehearsal")
+        if output.read_bytes().count(STREAM_CHUNK) > previous:
+            return
+        time.sleep(0.1)
+    raise RuntimeError("Open VLESS connection stopped delivering traffic during the Hybrid rehearsal")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -365,9 +439,122 @@ def setup_target(stack, work, hybrid):
     wait_listener(443, tls)
 
 
-def exercise(work, manager, hybrid=False):
+def rehearse_hybrid_rollback(updater, timeout, work):
+    agent = Path("/usr/local/bin/routegate-agent")
+    platform = (agent, Path("/usr/local/bin/routegate-manager"), Path("/var/www/routegate/index.html"))
+    original_hashes = run("sha256sum", *(str(path) for path in platform))
+    baseline = work / "rollback-agent.sha256"
+    baseline.write_bytes(original_hashes.splitlines(keepends=True)[0])
+    psql = ("runuser", "-u", "postgres", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", "routegate", "-c")
+    run(*psql, "CREATE TABLE public.rg140_rollback_probe (state text NOT NULL); "
+        "ALTER TABLE public.rg140_rollback_probe OWNER TO routegate; "
+        "INSERT INTO public.rg140_rollback_probe VALUES ('baseline')")
+
+    # Fail before the new Agent can start, after the transaction has reached
+    # health checks. The restored binary can start with the same drop-in.
+    fault = work / "fail-upgraded-agent.sh"
+    reached = work / "rollback-fault-reached"
+    fault.write_text(
+        "set -eu\n"
+        f"if sha256sum --status --check '{baseline}'; then exit 0; fi\n"
+        "runuser -u postgres -- psql -XqAt -v ON_ERROR_STOP=1 -d routegate -c "
+        "\"UPDATE public.rg140_rollback_probe SET state = 'candidate'\"\n"
+        f"touch '{reached}'\n"
+        "exit 1\n"
+    )
+    dropin = Path("/run/systemd/system/routegate-agent.service.d/90-rg140-rollback.conf")
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    with dropin.open("x", encoding="utf-8") as config:
+        config.write(f"[Service]\nExecStartPre=/bin/bash {fault}\n")
+    try:
+        run("systemctl", "daemon-reload")
+        print("[hybrid-vpn-e2e] Triggering rollback after candidate files and a database change.", flush=True)
+        result = subprocess.run(updater, capture_output=True, timeout=timeout, check=False)
+        require(reached.is_file(), "Candidate Agent did not reach the simulated health failure")
+        require(result.returncode == 1
+                and b"failure stage=health; starting role-aware rollback" in result.stdout
+                and b"rollback readiness control-plane=healthy" in result.stdout,
+                "Updater did not report a complete health-stage rollback")
+    finally:
+        dropin.unlink()
+        run("systemctl", "daemon-reload")
+
+    require(run(*psql, "SELECT state FROM public.rg140_rollback_probe").strip() == b"baseline",
+            "Rollback did not restore the database snapshot")
+    require(run("sha256sum", *(str(path) for path in platform)) == original_hashes,
+            "Rollback did not restore the original platform files")
+    require(run("systemctl", "is-active", "routegate-manager", "routegate-agent").splitlines()
+            == [b"active", b"active"], "Rollback did not restore both RouteGate services")
+    run(*psql, "DROP TABLE public.rg140_rollback_probe")
+
+
+def check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link):
+    require(service_state() == before_runtime and active_hash() == before_config,
+            "Host update changed sing-box process state or active configuration")
+    for client_name, url in subscriptions.items():
+        check_subscription(url, client_name, link)
+    traffic(origin_port)
+
+
+def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade, work, stream):
+    original = api.call("GET", "/api/v1/system/version")
+    require(original["manager"]["version"] == "ci-test", "Hybrid upgrade did not start from ci-test")
+    manifest = json.loads((upgrade_dir / "release-manifest.json").read_text())
+    require(manifest["version"] == "v0.2.0" and manifest["commit"] == original["manager"]["gitCommit"],
+            "Hybrid upgrade target differs from the workflow build")
+    bundle = upgrade_dir / "routegate-v0.2.0-linux-amd64.tar.gz"
+    before_runtime, before_config = service_state(), active_hash()
+    if signed_upgrade:
+        target = "the signed candidate"
+        timeout = 300
+        updater = ("/usr/local/sbin/routegate-update", "apply",
+                   "--manifest", str(upgrade_dir / "release-manifest.json"),
+                   "--manifest-attestation", str(upgrade_dir / "release-manifest.attestation.json"),
+                   "--checksums", str(upgrade_dir / "SHA256SUMS"),
+                   "--bundle", str(bundle),
+                   "--bundle-attestation", str(upgrade_dir / "release-bundles.attestation.json"),
+                   "--role", "hybrid")
+    else:
+        # The installer harness verifies the runner's unsigned fixture.
+        target = "the versioned fixture"
+        timeout = 180
+        with bundle.open("rb") as archive:
+            digest = hashlib.file_digest(archive, "sha256").hexdigest()
+        updater = ("/usr/local/lib/routegate/update/routegate-update-transaction.sh", "apply",
+                   "--bundle", str(bundle), "--sha256", digest, "--commit", manifest["commit"],
+                   "--role", "hybrid")
+
+    require_stream_progress(*stream)
+    rehearse_hybrid_rollback(updater, timeout, work)
+    require_stream_progress(*stream)
+    restored = api.call("GET", "/api/v1/system/version")
+    require(restored["manager"] == original["manager"]
+            and restored["database"]["appliedSchemaVersion"] == original["database"]["appliedSchemaVersion"],
+            "Rollback did not restore the original Manager version and database schema")
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
+    print("[hybrid-vpn-e2e] Rollback restored the database, platform files, services, subscriptions and VPN traffic.",
+          flush=True)
+
+    print(f"[hybrid-vpn-e2e] Applying {target} with the installed updater after rollback.", flush=True)
+    run(*updater, timeout=timeout)
+    require_stream_progress(*stream)
+    installed = api.call("GET", "/api/v1/system/version")
+    require(installed["manager"]["version"] == manifest["version"]
+            and installed["manager"]["gitCommit"] == manifest["commit"]
+            and installed["database"]["appliedSchemaVersion"] == manifest["database"]["expectedMigration"],
+            "Hybrid upgrade did not install the expected build and schema")
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
+    print(f"[hybrid-vpn-e2e] ci-test upgraded to {target} with existing subscriptions and VPN traffic.",
+          flush=True)
+    print("[hybrid-vpn-e2e] The same VLESS connection carried traffic before and after rollback and update.",
+          flush=True)
+
+
+def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
+    require(upgrade_dir is None or hybrid, "The upgrade rehearsal requires the isolated Hybrid")
+    require(not signed_upgrade or upgrade_dir is not None, "The signed upgrade requires a candidate directory")
     os.umask(0o077)
     if hybrid:
         require(work.parent == Path("/home/runner/work/_temp")
@@ -497,6 +684,11 @@ def exercise(work, manager, hybrid=False):
         api.call("PATCH", base + "/protocol-settings", {"realityServerName": TARGET})
         print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
         if hybrid:
+            if upgrade_dir is not None:
+                with ExitStack() as update_stack:
+                    stream = start_reality_stream(update_stack, work, origin.server_port)
+                    rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade,
+                                           work, stream)
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             run("systemctl", "restart", "sing-box")
@@ -526,9 +718,11 @@ if __name__ == "__main__":
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--manager", required=True)
     parser.add_argument("--hybrid", action="store_true")
+    parser.add_argument("--upgrade-dir", type=Path)
+    parser.add_argument("--signed-upgrade", action="store_true")
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager, args.hybrid)
+        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir, args.signed_upgrade)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)
