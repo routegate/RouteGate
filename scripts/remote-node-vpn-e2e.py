@@ -518,8 +518,8 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
         # The installer harness verifies the runner's unsigned fixture.
         target = "the versioned fixture"
         timeout = 180
-        with bundle.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        with bundle.open("rb") as archive:
+            digest = hashlib.file_digest(archive, "sha256").hexdigest()
         updater = ("/usr/local/lib/routegate/update/routegate-update-transaction.sh", "apply",
                    "--bundle", str(bundle), "--sha256", digest, "--commit", manifest["commit"],
                    "--role", "hybrid")
