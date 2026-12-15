@@ -402,7 +402,64 @@ def setup_target(stack, work, hybrid):
     wait_listener(443, tls)
 
 
-def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade):
+def rehearse_hybrid_rollback(updater, timeout, work):
+    agent = Path("/usr/local/bin/routegate-agent")
+    platform = (agent, Path("/usr/local/bin/routegate-manager"), Path("/var/www/routegate/index.html"))
+    original_hashes = run("sha256sum", *(str(path) for path in platform))
+    baseline = work / "rollback-agent.sha256"
+    baseline.write_bytes(original_hashes.splitlines(keepends=True)[0])
+    psql = ("runuser", "-u", "postgres", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", "routegate", "-c")
+    run(*psql, "CREATE TABLE public.rg140_rollback_probe (state text NOT NULL); "
+        "ALTER TABLE public.rg140_rollback_probe OWNER TO routegate; "
+        "INSERT INTO public.rg140_rollback_probe VALUES ('baseline')")
+
+    # Fail before the new Agent can start, after the transaction has reached
+    # health checks. The restored binary can start with the same drop-in.
+    fault = work / "fail-upgraded-agent.sh"
+    reached = work / "rollback-fault-reached"
+    fault.write_text(
+        "set -eu\n"
+        f"if sha256sum --status --check '{baseline}'; then exit 0; fi\n"
+        "runuser -u postgres -- psql -XqAt -v ON_ERROR_STOP=1 -d routegate -c "
+        "\"UPDATE public.rg140_rollback_probe SET state = 'candidate'\"\n"
+        f"touch '{reached}'\n"
+        "exit 1\n"
+    )
+    dropin = Path("/run/systemd/system/routegate-agent.service.d/90-rg140-rollback.conf")
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    with dropin.open("x", encoding="utf-8") as config:
+        config.write(f"[Service]\nExecStartPre=/bin/bash {fault}\n")
+    try:
+        run("systemctl", "daemon-reload")
+        print("[hybrid-vpn-e2e] Triggering rollback after candidate files and a database change.", flush=True)
+        result = subprocess.run(updater, capture_output=True, timeout=timeout, check=False)
+        require(reached.is_file(), "Candidate Agent did not reach the simulated health failure")
+        require(result.returncode == 1
+                and b"failure stage=health; starting role-aware rollback" in result.stdout
+                and b"rollback readiness control-plane=healthy" in result.stdout,
+                "Updater did not report a complete health-stage rollback")
+    finally:
+        dropin.unlink()
+        run("systemctl", "daemon-reload")
+
+    require(run(*psql, "SELECT state FROM public.rg140_rollback_probe").strip() == b"baseline",
+            "Rollback did not restore the database snapshot")
+    require(run("sha256sum", *(str(path) for path in platform)) == original_hashes,
+            "Rollback did not restore the original platform files")
+    require(run("systemctl", "is-active", "routegate-manager", "routegate-agent").splitlines()
+            == [b"active", b"active"], "Rollback did not restore both RouteGate services")
+    run(*psql, "DROP TABLE public.rg140_rollback_probe")
+
+
+def check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link):
+    require(service_state() == before_runtime and active_hash() == before_config,
+            "Host update changed sing-box process state or active configuration")
+    for client_name, url in subscriptions.items():
+        check_subscription(url, client_name, link)
+    traffic(origin_port)
+
+
+def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade, work):
     original = api.call("GET", "/api/v1/system/version")
     require(original["manager"]["version"] == "ci-test", "Hybrid upgrade did not start from ci-test")
     manifest = json.loads((upgrade_dir / "release-manifest.json").read_text())
@@ -411,33 +468,42 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
     bundle = upgrade_dir / "routegate-v0.2.0-linux-amd64.tar.gz"
     before_runtime, before_config = service_state(), active_hash()
     if signed_upgrade:
-        print("[hybrid-vpn-e2e] Applying the signed candidate with the installed updater.", flush=True)
-        run("/usr/local/sbin/routegate-update", "apply",
-            "--manifest", str(upgrade_dir / "release-manifest.json"),
-            "--manifest-attestation", str(upgrade_dir / "release-manifest.attestation.json"),
-            "--checksums", str(upgrade_dir / "SHA256SUMS"),
-            "--bundle", str(bundle),
-            "--bundle-attestation", str(upgrade_dir / "release-bundles.attestation.json"),
-            "--role", "hybrid", timeout=300)
+        target = "the signed candidate"
+        timeout = 300
+        updater = ("/usr/local/sbin/routegate-update", "apply",
+                   "--manifest", str(upgrade_dir / "release-manifest.json"),
+                   "--manifest-attestation", str(upgrade_dir / "release-manifest.attestation.json"),
+                   "--checksums", str(upgrade_dir / "SHA256SUMS"),
+                   "--bundle", str(bundle),
+                   "--bundle-attestation", str(upgrade_dir / "release-bundles.attestation.json"),
+                   "--role", "hybrid")
     else:
-        print("[hybrid-vpn-e2e] Applying the versioned fixture with the installed host transaction.", flush=True)
         # The installer harness verifies the runner's unsigned fixture.
+        target = "the versioned fixture"
+        timeout = 180
         with bundle.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        run("/usr/local/lib/routegate/update/routegate-update-transaction.sh", "apply",
-            "--bundle", str(bundle), "--sha256", digest, "--commit", manifest["commit"],
-            "--role", "hybrid", timeout=180)
+        updater = ("/usr/local/lib/routegate/update/routegate-update-transaction.sh", "apply",
+                   "--bundle", str(bundle), "--sha256", digest, "--commit", manifest["commit"],
+                   "--role", "hybrid")
+
+    rehearse_hybrid_rollback(updater, timeout, work)
+    restored = api.call("GET", "/api/v1/system/version")
+    require(restored["manager"] == original["manager"]
+            and restored["database"]["appliedSchemaVersion"] == original["database"]["appliedSchemaVersion"],
+            "Rollback did not restore the original Manager version and database schema")
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
+    print("[hybrid-vpn-e2e] Rollback restored the database, platform files, services, subscriptions and VPN traffic.",
+          flush=True)
+
+    print(f"[hybrid-vpn-e2e] Applying {target} with the installed updater after rollback.", flush=True)
+    run(*updater, timeout=timeout)
     installed = api.call("GET", "/api/v1/system/version")
     require(installed["manager"]["version"] == manifest["version"]
             and installed["manager"]["gitCommit"] == manifest["commit"]
             and installed["database"]["appliedSchemaVersion"] == manifest["database"]["expectedMigration"],
             "Hybrid upgrade did not install the expected build and schema")
-    require(service_state() == before_runtime and active_hash() == before_config,
-            "Host upgrade restarted sing-box or changed its active configuration")
-    for client_name, url in subscriptions.items():
-        check_subscription(url, client_name, link)
-    traffic(origin_port)
-    target = "the signed candidate" if signed_upgrade else "the versioned fixture"
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
     print(f"[hybrid-vpn-e2e] ci-test upgraded to {target} with existing subscriptions and VPN traffic.",
           flush=True)
 
@@ -577,7 +643,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
         print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
         if hybrid:
             if upgrade_dir is not None:
-                rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade)
+                rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade, work)
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             run("systemctl", "restart", "sing-box")

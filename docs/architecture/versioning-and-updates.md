@@ -96,7 +96,11 @@ For RG-140 acceptance, manually running **RouteGate Release** with version
 `v0.2.0` builds and attests the candidate. A disposable Ubuntu runner installs
 the `ci-test` baseline from the same commit, applies the candidate through
 `routegate-update`, and checks the installed version, commit, schema, existing
-subscriptions and VPN traffic. The manual run stores the candidate in Actions
+subscriptions and VPN traffic. Before retrying the upgrade, the rehearsal
+forces a candidate Agent startup failure and checks that the rollback restores
+the database snapshot, platform files, services, subscriptions and VPN traffic.
+Pull request CI runs the same rehearsal with its versioned test bundle through
+the host transaction. The manual run stores the signed candidate in Actions
 artifacts and skips release publication.
 
 ## Release authenticity and provenance
