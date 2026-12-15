@@ -23,6 +23,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 TARGET = "reality-target.routegate.test"
 BAD_TARGET = "nx.routegate.invalid"
 HYBRID_DOMAIN = "routegate-hybrid-ci.invalid"
+VPN_ENDPOINT = "routegate-vpn-ci.invalid"
 MARKER = b"routegate-real-reality-data-plane\n"
 STREAM_CHUNK = b"routegate-reality-stream\n"
 
@@ -44,11 +45,11 @@ def isolated(manager):
             "Manager must be the runner-local HTTP service")
 
 
-def client_config(link):
+def client_config(link, endpoint="127.0.0.1"):
     """Use the actual served link, without overriding its endpoint or keys."""
     uri = urlsplit(link)
     query = parse_qs(uri.query)
-    require(uri.scheme == "vless" and uri.hostname == "127.0.0.1"
+    require(uri.scheme == "vless" and uri.hostname == endpoint
             and uri.port and uri.username, "Expected a runner-local VLESS link")
     def field(name):
         value = query.get(name, [])
@@ -297,6 +298,18 @@ def wait_listener(port, process):
     raise RuntimeError("Local test listener did not become ready")
 
 
+def start_client(stack, work, config, name):
+    client_path = work / f"{name}.json"
+    client_path.write_text(json.dumps(config))
+    run("sing-box", "check", "-c", str(client_path))
+    client_log = stack.enter_context((work / f"{name}.log").open("wb"))
+    client = subprocess.Popen(["sing-box", "run", "-c", str(client_path)],
+                              stdout=client_log, stderr=client_log)
+    stack.callback(stop, client)
+    wait_listener(10808, client)
+    return client
+
+
 def service_state():
     return run("systemctl", "show", "sing-box.service", "--property=MainPID",
                "--property=ActiveEnterTimestampMonotonic", "--property=NRestarts")
@@ -401,6 +414,49 @@ def check_subscription(url, user_agent, link=None):
     except ValueError:
         raise RuntimeError("Device subscription is not valid UTF-8 Base64") from None
     require(profile == link, "Device subscription differs from the last applied profile")
+
+
+def rehearse_endpoint_change(api, base, account_base, link, subscriptions, work, origin_port):
+    old_ip, new_ip = "127.0.0.1", "127.0.0.2"
+    before_runtime, before_config = service_state(), active_hash()
+    api.call("PATCH", base, {"clientHostname": VPN_ENDPOINT})
+    domain_link = api.call("GET", account_base + "/client-connection")["vlessLink"]
+    require(domain_link == link.replace(f"@{old_ip}:", f"@{VPN_ENDPOINT}:", 1),
+            "Configuring the client hostname changed more than the connection address")
+    config = client_config(domain_link, VPN_ENDPOINT)
+    hosts = work / "vpn-endpoint.hosts"
+    config["dns"] = {"servers": [{"type": "hosts", "tag": "fixture", "path": str(hosts)}]}
+    endpoint = config["outbounds"][0]
+    endpoint["domain_resolver"] = "fixture"
+
+    for address in (old_ip, new_ip):
+        if address == new_ip:
+            api.call("PATCH", base, {"publicIp": new_ip})
+            server = api.call("GET", base)
+            require(server["publicIp"] == new_ip and server["clientHostname"] == VPN_ENDPOINT,
+                    "Changing the public IP did not preserve the configured client hostname")
+            require(api.call("GET", account_base + "/client-connection")["vlessLink"] == domain_link,
+                    "Changing the public IP changed the hostname-based client link")
+        for client_name, url in subscriptions.items():
+            check_subscription(url, client_name, domain_link)
+
+        # Change only the isolated resolver's answer. The client profile is
+        # reused, and the live TCP peer proves the client selected this address.
+        hosts.write_text(f"{address} {VPN_ENDPOINT}\n")
+        reconnect_work = work / f"reconnect-{address}"
+        reconnect_work.mkdir()
+        with ExitStack() as reconnect_stack:
+            start_client(reconnect_stack, reconnect_work, config, "vpn-client")
+            stream = start_reality_stream(reconnect_stack, reconnect_work, origin_port)
+            require_stream_progress(*stream)
+            require(run("ss", "-Htn", "state", "established", "dst",
+                        f"{address}:{endpoint['server_port']}").strip(),
+                    "VLESS did not connect to the address returned by the fixture resolver")
+
+    require(service_state() == before_runtime and active_hash() == before_config,
+            "Changing the node address restarted sing-box or changed the applied configuration")
+    print("[hybrid-vpn-e2e] Both original subscriptions survived the address change, and VLESS reconnected to the new IP.",
+          flush=True)
 
 
 def setup_target(stack, work, hybrid):
@@ -652,14 +708,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
         for client_name, url in subscriptions.items():
             check_subscription(url, client_name, link)
         print("[remote-vpn-e2e] Served client matches applied UUID, flow, SNI, short ID, port and derived Reality public key.", flush=True)
-        client_path = work / "vpn-client.json"
-        client_path.write_text(json.dumps(config))
-        run("sing-box", "check", "-c", str(client_path))
-        client_log = stack.enter_context(open(work / "vpn-client.log", "wb"))
-        client = subprocess.Popen(["sing-box", "run", "-c", str(client_path)],
-                                  stdout=client_log, stderr=client_log)
-        stack.callback(stop, client)
-        wait_listener(10808, client)
+        client = start_client(stack, work, config, "vpn-client")
         try:
             traffic(origin.server_port)
         except RuntimeError as error:
@@ -711,6 +760,8 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             print("[hybrid-vpn-e2e] Admin HTTPS, both device subscriptions and VPN traffic passed after sing-box restart.", flush=True)
+            stop(client)
+            rehearse_endpoint_change(api, base, account_base, link, subscriptions, work, origin.server_port)
 
 
 if __name__ == "__main__":
