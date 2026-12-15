@@ -21,6 +21,8 @@ jobs:
   bundles:
     name: Build native release bundles
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout
@@ -53,9 +55,14 @@ jobs:
           if [[ "$EVENT_NAME" == "push" ]]; then
             version="$TAG_NAME"
           else
-            version="$MANUAL_VERSION"
+            version="${MANUAL_VERSION#"${MANUAL_VERSION%%[![:space:]]*}"}"
+            version="${version%"${version##*[![:space:]]}"}"
           fi
-          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if [[ ! "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "::error::Invalid release version. Use letters, digits, dots, underscores, plus signs and hyphens, starting with a letter or digit."
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >>"$GITHUB_OUTPUT"
 
       - name: Build bundles
         env:
@@ -169,7 +176,7 @@ jobs:
           if-no-files-found: error
 
       - name: Build the Hybrid update baseline
-        if: github.event_name == 'workflow_dispatch' && inputs.version == 'v0.2.0'
+        if: github.event_name == 'workflow_dispatch' && steps.version.outputs.version == 'v0.2.0'
         env:
           VERSION: ci-test
           COMMIT: ${{ github.sha }}
@@ -178,7 +185,7 @@ jobs:
         run: scripts/build-release-bundle.sh
 
       - name: Upload the Hybrid update baseline
-        if: github.event_name == 'workflow_dispatch' && inputs.version == 'v0.2.0'
+        if: github.event_name == 'workflow_dispatch' && steps.version.outputs.version == 'v0.2.0'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: routegate-hybrid-update-baseline
@@ -250,7 +257,7 @@ jobs:
 
   hybrid-signed-update:
     name: Signed Hybrid update and VPN continuity
-    if: github.event_name == 'workflow_dispatch' && inputs.version == 'v0.2.0'
+    if: github.event_name == 'workflow_dispatch' && needs.bundles.outputs.version == 'v0.2.0'
     needs: bundles
     runs-on: ubuntu-24.04
     timeout-minutes: 30
