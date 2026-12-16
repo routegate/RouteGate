@@ -17,9 +17,10 @@
 </h2>
 
 <p align="center">
-  <strong>Временно · Обновление FI / Temporary FI update</strong><br>
+  <strong>Временно · Обновление FI и US / Temporary FI and US update</strong><br>
   <a href="https://github.com/routegate/RouteGate/actions/runs/49764776993/artifacts/16983216567">Архив v0.2.0 / Archive</a> ·
-  <a href="https://github.com/routegate/RouteGate/blob/temp/fi-update-preflight/fi-update-000171.sh">Скрипт / Script</a>
+  <a href="https://github.com/routegate/RouteGate/blob/temp/fi-update-preflight/fi-update-000171.sh">Скрипт FI / FI script</a> ·
+  <a href="https://github.com/routegate/RouteGate/blob/229f51265976d247beb7924580865635ca952b3e/us-update.sh">Скрипт US / US script</a>
 </p>
 
 <p align="center">
