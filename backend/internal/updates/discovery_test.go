@@ -83,15 +83,20 @@ func TestReleaseVersionClassificationIsConservative(t *testing.T) {
 		candidate string
 		want      string
 	}{
-		"up to date":       {"v0.2.0", "v0.2.0", AvailabilityUpToDate},
-		"current newer":    {"v0.3.0", "v0.2.0", AvailabilityCurrentNewer},
-		"update available": {"v0.2.0", "v0.2.1", AvailabilityUpdateAvailable},
-		"dev current":      {"dev", "v0.2.1", AvailabilityUnknownCurrent},
-		"unknown current":  {"unknown", "v0.2.1", AvailabilityUnknownCurrent},
-		"invalid current":  {"0.2-rc1", "v0.2.1", AvailabilityUnknownCurrent},
-		"invalid release":  {"v0.2.0", "v0.2.999999999999999999999999999999999999999999999999", AvailabilityUncomparableRelease},
-		"prerelease tag":   {"v0.2.0", "v0.3.0-rc1", AvailabilityUncomparableRelease},
-		"non dotted tag":   {"v0.2.0", "v1", AvailabilityUncomparableRelease},
+		"up to date":                          {"v0.2.0", "v0.2.0", AvailabilityUpToDate},
+		"current newer":                       {"v0.3.0", "v0.2.0", AvailabilityCurrentNewer},
+		"update available":                    {"v0.2.0", "v0.2.1", AvailabilityUpdateAvailable},
+		"dev current":                         {"dev", "v0.2.1", AvailabilityUnknownCurrent},
+		"unknown current":                     {"unknown", "v0.2.1", AvailabilityUnknownCurrent},
+		"invalid current":                     {"0.2-rc1", "v0.2.1", AvailabilityUnknownCurrent},
+		"stable supersedes its RC":            {"v0.2.0-rc.2", "v0.2.0", AvailabilityUpdateAvailable},
+		"newer stable supersedes RC":          {"v0.2.0-rc.2", "v0.2.1", AvailabilityUpdateAvailable},
+		"older stable cannot downgrade RC":    {"v0.2.0-rc.2", "v0.1.0", AvailabilityCurrentNewer},
+		"malformed RC":                        {"v0.2.0-rc.02", "v0.2.0", AvailabilityUnknownCurrent},
+		"RC cannot be offered as a candidate": {"v0.2.0-rc.2", "v0.3.0-rc.1", AvailabilityUncomparableRelease},
+		"invalid release":                     {"v0.2.0", "v0.2.999999999999999999999999999999999999999999999999", AvailabilityUncomparableRelease},
+		"prerelease tag":                      {"v0.2.0", "v0.3.0-rc1", AvailabilityUncomparableRelease},
+		"non dotted tag":                      {"v0.2.0", "v1", AvailabilityUncomparableRelease},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -99,6 +104,20 @@ func TestReleaseVersionClassificationIsConservative(t *testing.T) {
 				t.Fatalf("classification = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestOfficialReleaseDiscoveryOffersStableReleaseToInstalledRC(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return releaseResponse(http.StatusOK, validReleaseJSON(t, "v0.2.0", "amd64")), nil
+	})}
+
+	result, err := NewOfficialReleaseDiscoverer(client).Discover(context.Background(), "v0.2.0-rc.2", "linux", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Availability != AvailabilityUpdateAvailable || result.CandidateVersion != "v0.2.0" {
+		t.Fatalf("unexpected result: %+v", result)
 	}
 }
 
