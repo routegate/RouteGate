@@ -554,7 +554,7 @@ def check_hybrid_continuity(before_runtime, before_config, origin_port, subscrip
 
 def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade, work, stream):
     original = api.call("GET", "/api/v1/system/version")
-    require(original["manager"]["version"] == "ci-test", "Hybrid upgrade did not start from ci-test")
+    require(original["manager"]["version"] == "v0.2.0-rc.3", "Hybrid upgrade did not start from v0.2.0-rc.3")
     manifest = json.loads((upgrade_dir / "release-manifest.json").read_text())
     require(manifest["version"] == "v0.2.0" and manifest["commit"] == original["manager"]["gitCommit"],
             "Hybrid upgrade target differs from the workflow build")
@@ -592,7 +592,10 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
           flush=True)
 
     print(f"[hybrid-vpn-e2e] Applying {target} with the installed updater after rollback.", flush=True)
-    run(*updater, timeout=timeout)
+    browser = Path(__file__).resolve().parents[1] / "frontend/scripts/panel-acceptance.mjs"
+    result = subprocess.run(["sudo", "-u", "runner", "/usr/bin/node", str(browser)],
+                            input=(work / "admin.token").read_bytes(), timeout=320)
+    require(result.returncode == 0, "Panel update failed")
     require_stream_progress(*stream)
     installed = api.call("GET", "/api/v1/system/version")
     require(installed["manager"]["version"] == manifest["version"]
@@ -600,7 +603,7 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
             and installed["database"]["appliedSchemaVersion"] == manifest["database"]["expectedMigration"],
             "Hybrid upgrade did not install the expected build and schema")
     check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
-    print(f"[hybrid-vpn-e2e] ci-test upgraded to {target} with existing subscriptions and VPN traffic.",
+    print(f"[hybrid-vpn-e2e] v0.2.0-rc.3 upgraded to {target} with existing subscriptions and VPN traffic.",
           flush=True)
     print("[hybrid-vpn-e2e] The same VLESS connection carried traffic before and after rollback and update.",
           flush=True)

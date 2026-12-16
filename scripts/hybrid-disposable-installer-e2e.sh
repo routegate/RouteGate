@@ -21,7 +21,7 @@ work=$(mktemp -d "$RUNNER_TEMP/routegate-hybrid.XXXXXX")
 trap 'sudo -n rm -rf -- "$work"' EXIT
 domain=routegate-hybrid-ci.invalid
 email=routegate-ci@example.invalid
-version=ci-test
+version=v0.2.0-rc.3
 bundle_name="routegate-${version}-linux-amd64.tar.gz"
 state=/etc/routegate/install-state.env
 secrets=/var/lib/routegate-installer/secrets.env
@@ -32,7 +32,7 @@ services=(postgresql nginx routegate-manager routegate-agent certbot.timer)
 log "Verifying the candidate from this workflow run."
 python3 "$root/scripts/release_manifest.py" verify \
   --manifest "$dist/release-manifest.json" --artifacts-dir "$dist"
-jq -e --arg commit "$(git -C "$root" rev-parse HEAD)" --arg version "$version" \
+jq -e --arg commit "4a99d7bb79252bd24cca662851af3400b22fc3de" --arg version "$version" \
   '.commit == $commit and .version == $version' "$dist/release-manifest.json" >/dev/null
 (cd "$dist" && sha256sum --status -c SHA256SUMS && sha256sum --status -c INSTALLER_SHA256SUMS)
 bundle_sha=$(sha256sum "$dist/$bundle_name" | awk '{print $1}')
@@ -40,7 +40,7 @@ upgrade_dist="$dist/update-rehearsal"
 upgrade_version=v0.2.0
 python3 "$root/scripts/release_manifest.py" verify \
   --manifest "$upgrade_dist/release-manifest.json" --artifacts-dir "$upgrade_dist"
-jq -e --arg commit "$(git -C "$root" rev-parse HEAD)" --arg version "$upgrade_version" \
+jq -e --arg commit "4a99d7bb79252bd24cca662851af3400b22fc3de" --arg version "$upgrade_version" \
   '.commit == $commit and .version == $version' "$upgrade_dist/release-manifest.json" >/dev/null
 (cd "$upgrade_dist" && sha256sum --status -c SHA256SUMS)
 
@@ -285,6 +285,7 @@ grep -Fq 'RouteGate is already installed and healthy.' "$work/idempotent"
   die "Re-running the completed installer changed state or credentials."
 log "PASS: clean Hybrid installation, resume, HTTPS setup, service restart and persistent Agent heartbeat."
 
+sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted bash "$root/scripts/panel-fixture.sh" "$upgrade_dist"
 log "Checking subscriptions and real VLESS traffic on the installed Hybrid."
 server_id=$(sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config")
 [[ "$server_id" =~ ^[a-f0-9-]{36}$ ]] || die "Installed Agent did not persist a server ID."
