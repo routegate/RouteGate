@@ -17,8 +17,11 @@
 </h2>
 
 <p align="center">
-  <strong>Временно · Обновление FI и US / Temporary FI and US update</strong><br>
-  <a href="https://github.com/routegate/RouteGate/actions/runs/49764776993/artifacts/16983216567">Архив v0.2.0 / Archive</a> ·
+  <strong>Временно · Приёмка обновления NL / Temporary NL update acceptance</strong><br>
+  <a href="https://github.com/routegate/RouteGate/actions/runs/49875540840/artifacts/17033614638">Архив исходной версии rc.3 / Baseline archive</a> ·
+  <a href="https://github.com/routegate/RouteGate/blob/14e42ca436f5b6fd2d7a664463c409ff0cb1cad8/nl-install.sh">Установщик NL / NL installer</a> ·
+  <a href="https://github.com/routegate/RouteGate/actions/runs/49875795169/artifacts/17037015347">Архив v0.2.0 / Update archive</a><br>
+  <a href="https://github.com/routegate/RouteGate/actions/runs/49764776993/artifacts/16983216567">Архив FI и US v0.2.0 / FI and US archive</a> ·
   <a href="https://github.com/routegate/RouteGate/blob/temp/fi-update-preflight/fi-update-000171.sh">Скрипт FI / FI script</a> ·
   <a href="https://github.com/routegate/RouteGate/blob/229f51265976d247beb7924580865635ca952b3e/us-update.sh">Скрипт US / US script</a>
 </p>
