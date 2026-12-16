@@ -19,4 +19,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
+StateDirectory=routegate-update-backups
+StateDirectoryMode=0700
+ReadWritePaths=/run/lock
 ReadWritePaths=/usr/local/bin /usr/local/sbin /usr/local/lib/routegate /opt/routegate-manager /var/www/routegate /var/lib/routegate-manager /var/lib/routegate-agent /etc/routegate /etc/systemd/system /run/routegate

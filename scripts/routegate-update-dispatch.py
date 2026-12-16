@@ -133,7 +133,10 @@ def apply_candidate(paths: tuple[Path, Path, Path, Path, Path]) -> None:
         stderr=subprocess.DEVNULL,
         check=False,
         close_fds=True,
-        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
+        env={
+            "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+            "RG_UPDATE_BACKUP_ROOT": "/var/lib/routegate-update-backups",
+        },
     )
     if completed.returncode != 0:
         reject("verified apply failed")

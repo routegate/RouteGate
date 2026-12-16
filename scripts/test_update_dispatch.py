@@ -108,6 +108,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--role", "auto"])
         self.assertNotIn("sudo", command)
         self.assertEqual(run.call_args.kwargs["env"]["PATH"], "/usr/sbin:/usr/bin:/sbin:/bin")
+        self.assertEqual(run.call_args.kwargs["env"]["RG_UPDATE_BACKUP_ROOT"], "/var/lib/routegate-update-backups")
 
     def test_root_dispatcher_releases_safe_manager_apply_pin(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -172,6 +173,11 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("SocketMode=0660", socket_unit)
         self.assertNotIn("ListenStream=0.0.0.0", socket_unit)
         self.assertIn("User=root", service_unit)
+        self.assertIn("ProtectHome=true", service_unit)
+        self.assertIn("ProtectSystem=strict", service_unit)
+        self.assertIn("StateDirectory=routegate-update-backups", service_unit)
+        self.assertIn("StateDirectoryMode=0700", service_unit)
+        self.assertIn("ReadWritePaths=/run/lock", service_unit)
         self.assertIn("ExecStart=/usr/local/lib/routegate/update/routegate-update-dispatch.py", service_unit)
         self.assertIn("User=routegate", manager_unit)
         self.assertIn("NoNewPrivileges=true", manager_unit)
