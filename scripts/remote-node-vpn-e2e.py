@@ -595,7 +595,12 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
     browser = Path(__file__).resolve().parents[1] / "frontend/scripts/panel-acceptance.mjs"
     result = subprocess.run(["sudo", "-u", "runner", os.environ["PANEL_NODE"], str(browser), os.environ["PANEL_CHROME"]],
                             input=(work / "admin.token").read_bytes(), timeout=320)
-    require(result.returncode == 0, "Panel update failed")
+    if result.returncode:
+        journal = run("journalctl", "--no-pager", "-o", "cat", "-u", "routegate-update-dispatch@*")
+        for line in journal.decode(errors="replace").splitlines():
+            if any(word in line for word in ("Read-only file system", "Permission denied", "failure stage=", "backup complete", "trusted release version=", "resolved role=", "No such file or directory")):
+                print(line.split("postgres://")[0][:160], flush=True)
+        raise RuntimeError("Panel update failed")
     require_stream_progress(*stream)
     installed = api.call("GET", "/api/v1/system/version")
     require(installed["manager"]["version"] == manifest["version"]

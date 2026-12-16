@@ -44,3 +44,13 @@ EOF
 systemctl daemon-reload
 systemctl restart routegate-manager
 curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/api/admin/health
+
+install -d /run/systemd/system/routegate-update-dispatch@.service.d
+cat > /run/systemd/system/routegate-update-dispatch@.service.d/test.conf <<'EOF'
+[Service]
+StateDirectory=routegate-update-backups
+StateDirectoryMode=0700
+ReadWritePaths=/run/lock
+EOF
+sed -i 's|env={"PATH":|env={"RG_UPDATE_BACKUP_ROOT": "/var/lib/routegate-update-backups", "PATH":|;s/stderr=subprocess.DEVNULL/stderr=None/' /usr/local/lib/routegate/update/routegate-update-dispatch.py
+systemctl daemon-reload

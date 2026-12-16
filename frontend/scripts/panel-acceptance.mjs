@@ -14,7 +14,7 @@ try {
   page.on('response', async res => {
     if (!res.url().includes('/system/update-jobs/') || res.request().method() !== 'POST') return;
     const body = await res.json().catch(() => ({}));
-    console.log(res.url().split('/').pop(), res.status(), body.job?.status, body.job?.errorCode, body.job?.resultPayload?.availability);
+    console.log(res.url().split('/').pop(), res.status(), body.job?.status, body.job?.errorCode, body.code, body.error?.code, body.job?.resultPayload?.availability);
   });
   await page.goto('https://routegate-hybrid-ci.invalid/settings');
   console.log('Settings loaded', new URL(page.url()).pathname);
@@ -30,7 +30,7 @@ try {
   const request = page.waitForRequest(req => req.url().endsWith('/update-jobs/apply') && req.method() === 'POST');
   await click('Confirm and install');
   await request;
-  for (let i=0; i<90; i++) {
+  for (let i=0; i<40; i++) {
     await new Promise(resolve => setTimeout(resolve,2000));
     const version = await page.request.get('https://routegate-hybrid-ci.invalid/api/v1/system/version', {
       headers: {Authorization:'Bearer '+await page.evaluate(()=>localStorage.getItem('routegate.auth.token'))},
@@ -42,7 +42,7 @@ try {
       console.log('Panel confirms v0.2.0 after restart');
       break;
     }
-    assert.ok(i<89,'Manager did not reach v0.2.0');
+    assert.ok(i<39,'Manager did not reach v0.2.0');
   }
 } finally {
   await browser.close();
