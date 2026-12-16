@@ -593,7 +593,7 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
 
     print(f"[hybrid-vpn-e2e] Applying {target} with the installed updater after rollback.", flush=True)
     browser = Path(__file__).resolve().parents[1] / "frontend/scripts/panel-acceptance.mjs"
-    result = subprocess.run(["sudo", "-u", "runner", "/usr/bin/node", str(browser)],
+    result = subprocess.run(["sudo", "-u", "runner", os.environ["PANEL_NODE"], str(browser), os.environ["PANEL_CHROME"]],
                             input=(work / "admin.token").read_bytes(), timeout=320)
     require(result.returncode == 0, "Panel update failed")
     require_stream_progress(*stream)

@@ -2,7 +2,7 @@ import { chromium } from 'playwright';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
-const browser = await chromium.launch({executablePath: '/usr/bin/google-chrome'});
+const browser = await chromium.launch({executablePath: process.argv[2]});
 try {
   const page = await browser.newPage({ignoreHTTPSErrors: true});
   await page.addInitScript(token => {
@@ -17,8 +17,12 @@ try {
     console.log(res.url().split('/').pop(), res.status(), body.job?.status, body.job?.errorCode, body.job?.resultPayload?.availability);
   });
   await page.goto('https://routegate-hybrid-ci.invalid/settings');
+  console.log('Settings loaded', new URL(page.url()).pathname);
   const panel = page.locator('.settings-update-workflow');
-  const click = name => panel.getByRole('button',{name,exact:true}).click({timeout:60000});
+  const click = async name => {
+    console.log("Waiting for", name);
+    await panel.getByRole('button',{name,exact:true}).click({timeout:60000});
+  };
   await click('Check for updates');
   await click('Verify and prepare');
   await click('Install verified update');
