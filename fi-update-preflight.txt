@@ -1,0 +1,1 @@
+sudo bash -c 'systemctl is-active routegate-manager routegate-agent postgresql nginx; runuser -u postgres -- psql -XqAt -d routegate -c "SELECT max(version) FROM public.schema_migrations"; grep "^TRUST_REPOSITORY=" /usr/local/lib/routegate/update/routegate-update-verified.sh; df -h / /var/lib/postgresql'
