@@ -17,6 +17,12 @@
 </h2>
 
 <p align="center">
+  <strong>Временно · Обновление FI / Temporary FI update</strong><br>
+  <a href="https://github.com/routegate/RouteGate/actions/runs/49764776993/artifacts/16983216567">Архив v0.2.0 / Archive</a> ·
+  <a href="https://github.com/routegate/RouteGate/blob/temp/fi-update-preflight/fi-update-000171.sh">Скрипт / Script</a>
+</p>
+
+<p align="center">
   <strong>Release status:</strong> v0.2.0 installer is under review; the one-copy command is not published yet.
   The old v0.1.0 install command is not recommended for new installations.
 </p>
