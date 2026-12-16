@@ -248,7 +248,7 @@ export function PortalPage() {
         </div>
       )}
 
-      <div className="panel portal-connect-profile">
+      <div className="panel portal-connect-profile form-content-flow">
         {profilesQuery.isLoading && <p role="status">{t('portal.loadingProfiles')}</p>}
         {profilesQuery.isSuccess && profiles.length === 0 && <p>{t('portal.noProfiles')}</p>}
         {profiles.length > 1 && (
@@ -373,7 +373,7 @@ export function PortalPage() {
         </div>
       )}
 
-      <div className="panel portal-instructions-panel">
+      <div className="panel portal-instructions-panel form-content-flow">
         <div className="panel-header">
           <div>
             <div className="panel-title">{t('portal.setupInstructions')}</div>

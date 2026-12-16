@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	ClientConfigFormat        = "routegate.client_config.v1"
-	SingBoxClientConfigFormat = "sing-box.config.v1"
+	ClientConfigFormat          = "routegate.client_config.v1"
+	SingBoxClientConfigFormat   = "sing-box.config.v1"
 	WireGuardClientConfigFormat = "wireguard.config.v1"
 	Hysteria2ClientURIFormat    = "hysteria2.uri.v1"
 	ShadowsocksClientURIFormat  = "shadowsocks.uri.v1"
@@ -512,6 +512,9 @@ func subscriptionServerPort(server *SubscriptionServer) int {
 func subscriptionServerEndpoint(server *SubscriptionServer) string {
 	if server == nil {
 		return ""
+	}
+	if server.ClientHostname != "" {
+		return server.ClientHostname
 	}
 	if endpoint := strings.TrimSpace(server.PublicIP); endpoint != "" {
 		return normalizeServerEndpoint(endpoint)

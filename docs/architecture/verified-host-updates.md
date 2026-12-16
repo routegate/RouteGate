@@ -1,12 +1,8 @@
 # Verified Host Update Trust Boundary
 
-> Repository transfer: the canonical repository is now
-> [routegate/RouteGate](https://github.com/routegate/RouteGate). The old repository
-> identity and URLs below describe the current update implementation. Migrating
-> release discovery, artifact allowlists and attestation verification requires
-> a separate tested change; a redirect or a documentation edit does not migrate
-> that trust policy. Do not substitute a new signer identity for an old release
-> without verifying its provenance.
+The verifier expects the release workflow from
+[routegate/RouteGate](https://github.com/routegate/RouteGate). Historical bundles
+attested under the old repository path retain their original signer identity.
 
 Status: complete through the RG-96A-E boundary. See the [RG-96 closeout record](rg-96-closeout.md).
 
@@ -51,8 +47,8 @@ Backups and apply steps use explicit error propagation instead of depending on B
 
 It does not accept caller-controlled trust roots. The following policy is compiled into the script:
 
-- repository: `ikaevus/RouteGate`;
-- signer workflow: `ikaevus/RouteGate/.github/workflows/release.yml`;
+- repository: `routegate/RouteGate`;
+- signer workflow: `routegate/RouteGate/.github/workflows/release.yml`;
 - attestation predicate: `https://slsa.dev/provenance/v1`.
 
 The caller supplies only local release material:

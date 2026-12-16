@@ -226,7 +226,7 @@ function LocationEditor({ node, onClose }: { node: AnalyticsNode; onClose: () =>
   };
 
   return (
-    <form className="analytics-location-editor" onSubmit={submit}>
+    <form className="analytics-location-editor form-content-flow" onSubmit={submit}>
       <div className="analytics-location-editor-heading">
         <div>
           <strong>{t('analytics.configureLocationTitle')}</strong>

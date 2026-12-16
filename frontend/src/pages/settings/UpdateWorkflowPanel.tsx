@@ -11,12 +11,12 @@ import {
   type UpdateStageResult,
 } from '../../entities/system/api/systemApi';
 import { ApiError } from '../../shared/api/client';
-import { t } from '../../shared/i18n/i18n';
+import { t, type TranslationKey } from '../../shared/i18n/i18n';
 
 type WorkflowState =
   | { kind: 'idle' }
   | { kind: 'blocked'; blockers: string[] }
-  | { kind: 'current'; availability: string; currentVersion: string; candidateVersion?: string }
+  | { kind: 'unavailable'; result: UpdateDiscoveryResult }
   | { kind: 'candidate'; discoveryJobId: string; result: UpdateDiscoveryResult }
   | { kind: 'verified'; stageJobId: string; result: UpdateStageResult }
   | { kind: 'completed'; job: UpdateJob }
@@ -34,6 +34,16 @@ const definiteApplyFailureCodes = new Set([
   'update_apply_unavailable',
   'update_job_create_failed',
   'update_job_lookup_failed',
+]);
+
+const discoveryMessages = new Map<string, TranslationKey>([
+  ['up_to_date', 'settings.updateCurrent'],
+  ['current_newer', 'settings.updateCurrentNewer'],
+  ['no_release', 'settings.updateNoRelease'],
+  ['unknown_current_version', 'settings.updateUnknownCurrent'],
+  ['uncomparable_release', 'settings.updateUncomparableRelease'],
+  ['unsupported_platform', 'settings.updateUnsupportedPlatform'],
+  ['incomplete_release', 'settings.updateIncompleteRelease'],
 ]);
 
 function resultAs<T>(job: UpdateJob): T {
@@ -82,12 +92,7 @@ export function UpdateWorkflowPanel() {
       }
       const result = resultAs<UpdateDiscoveryResult>(discovery);
       if (result.availability !== 'update_available' || !result.candidateVersion) {
-        return {
-          kind: 'current' as const,
-          availability: result.availability,
-          currentVersion: result.currentVersion,
-          candidateVersion: result.candidateVersion,
-        };
+        return { kind: 'unavailable' as const, result };
       }
       return { kind: 'candidate' as const, discoveryJobId: discovery.id, result };
     },
@@ -164,10 +169,22 @@ export function UpdateWorkflowPanel() {
         </div>
       )}
 
-      {state.kind === 'current' && (
-        <div className="settings-update-result settings-update-result-success">
-          <strong>{state.availability === 'up_to_date' ? t('settings.updateCurrent') : t('settings.updateNoAction')}</strong>
-          <p>{t('settings.updateCurrentVersion')}: {state.currentVersion || '—'}</p>
+      {state.kind === 'unavailable' && (
+        <div
+          className={`settings-update-result ${state.result.availability === 'up_to_date' ? 'settings-update-result-success' : 'settings-update-result-warning'}`}
+          role="status"
+        >
+          <strong>{t(discoveryMessages.get(state.result.availability) ?? 'settings.updateNoAction')}</strong>
+          <p>{t('settings.updateCurrentVersion')}: {state.result.currentVersion || '—'}</p>
+          {state.result.availability === 'no_release' && state.result.source && (
+            <p>{t('settings.updateReleaseSource')}: {state.result.source}</p>
+          )}
+          {state.result.candidateVersion && (
+            <p>{t('settings.updateDiscoveredVersion')}: {state.result.candidateVersion}</p>
+          )}
+          {state.result.availability === 'incomplete_release' && Boolean(state.result.missingAssets?.length) && (
+            <p>{t('settings.updateMissingAssets')}: {state.result.missingAssets?.join(', ')}</p>
+          )}
         </div>
       )}
 
@@ -252,7 +269,7 @@ export function UpdateWorkflowPanel() {
         </div>
       )}
 
-      {(state.kind === 'idle' || state.kind === 'blocked' || state.kind === 'current' || state.kind === 'error') && (
+      {(state.kind === 'idle' || state.kind === 'blocked' || state.kind === 'unavailable' || state.kind === 'error') && (
         <button
           className="button button-secondary"
           disabled={busy}

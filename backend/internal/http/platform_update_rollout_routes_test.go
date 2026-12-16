@@ -59,7 +59,7 @@ func TestPlatformUpdateRolloutRoutesRequireExactPermissions(t *testing.T) {
 
 func TestPlatformUpdateRolloutRoutesUseCoreMiddlewareChain(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := NewRouter(config.Config{}, logger, nil)
+	handler := NewRouter(config.Config{}, logger, nil, nil)
 
 	unauthenticated := httptest.NewRequest(stdhttp.MethodPost, "/api/v1/platform-update-rollouts", nil)
 	response := httptest.NewRecorder()

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ikaevus/routegate/backend/internal/configs"
+	"github.com/ikaevus/routegate/backend/internal/servers"
 	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
 )
 
@@ -78,6 +79,47 @@ func TestPublicSubscriptionWithholdsAnUnappliedMTProtoPreference(t *testing.T) {
 	finishApply(t, ctx, pool, serverID, v2, "succeeded")
 	assertServedLinks(t, handler, subscription, accountID, "tg://", "vless://")
 	assertPublicSubscription(t, subscription, accountID, "mtproto", "mtproto")
+}
+
+func TestPublicSubscriptionKeepsClientHostnameWhenNodeIPChanges(t *testing.T) {
+	ctx, pool, done := setupAppliedSettingsTest(t)
+	defer done()
+	serverID, accountID, _ := createAppliedSettingsServer(t, ctx, pool, newRealityTestKey(t))
+	nodes := servers.NewRepository(pool)
+	render := configs.NewService(configs.NewRepository(pool))
+	finishApply(t, ctx, pool, serverID, renderVersion(t, ctx, render, serverID), "succeeded")
+
+	subscription := newSubscriptionProbe(t, ctx, pool, vpnaccounts.NewRepository(pool))
+	baseline := subscription.body(t, accountID)
+	const oldIP = "203.0.113.10"
+	if !strings.Contains(baseline, "@"+oldIP+":") {
+		t.Fatal("legacy subscription did not contain the existing IP endpoint")
+	}
+
+	hostname := "vpn.example.com"
+	updated, err := nodes.UpdateServer(ctx, serverID, servers.UpdateServerInput{ClientHostname: &hostname})
+	if err != nil || updated.ClientHostname != hostname {
+		t.Fatalf("save client hostname: %v", err)
+	}
+	want := strings.ReplaceAll(baseline, "@"+oldIP+":", "@"+hostname+":")
+	if got := subscription.body(t, accountID); got != want {
+		t.Fatal("existing subscription changed beyond the VLESS endpoint")
+	}
+	newIP := "203.0.113.20"
+	if _, err := nodes.UpdateServer(ctx, serverID, servers.UpdateServerInput{PublicIP: &newIP}); err != nil {
+		t.Fatalf("change public IP: %v", err)
+	}
+	if got := subscription.body(t, accountID); got != want {
+		t.Fatal("subsequent IP change altered the hostname-based subscription")
+	}
+
+	hostname = ""
+	if _, err := nodes.UpdateServer(ctx, serverID, servers.UpdateServerInput{ClientHostname: &hostname}); err != nil {
+		t.Fatalf("restore the IP fallback: %v", err)
+	}
+	if got := subscription.body(t, accountID); got != strings.ReplaceAll(baseline, "@"+oldIP+":", "@"+newIP+":") {
+		t.Fatal("clearing the hostname did not restore the current IP endpoint")
+	}
 }
 
 type publicSubscriptionBody struct {

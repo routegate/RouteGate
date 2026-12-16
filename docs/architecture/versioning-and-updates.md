@@ -1,12 +1,8 @@
 # Updates, Releases, and Versioning
 
-> Repository transfer: the canonical repository is now
-> [routegate/RouteGate](https://github.com/routegate/RouteGate). The old repository
-> identity and URLs below describe the current update implementation. Migrating
-> release discovery, artifact allowlists and attestation verification requires
-> a separate tested change; a redirect or a documentation edit does not migrate
-> that trust policy. Do not substitute a new signer identity for an old release
-> without verifying its provenance.
+Release discovery, staging and attestation verification use
+[routegate/RouteGate](https://github.com/routegate/RouteGate). Historical
+attestations issued under the old repository path retain that signer identity.
 
 Status: closed through RG-96E. See the [RG-96 closeout record](rg-96-closeout.md). RG-96F remains a separate future evolution.
 
@@ -22,7 +18,7 @@ RouteGate components remain independently observable even when they are shipped 
 | Web UI | Manager system-version response; release bundles ship the UI built from the same source commit. |
 | Agent | `agent/internal/buildinfo` with linker-overridable `Version`, `GitCommit`, and `BuildDate`. |
 | Agent protocol | Numeric protocol version reported by Agents during registration and heartbeat. |
-| Database schema | Applied migration identifiers in `schema_migrations`; the current canonical migration line reaches `000144_platform_update_rollout_creation_idempotency`. |
+| Database schema | Applied migration identifiers in `schema_migrations`; `release-manifest.json` records the expected migration for each build. |
 
 The authenticated system-version endpoint still exposes the numeric expected schema generation for operator compatibility. Release artifacts use the exact migration identifier because it is the stronger deployment contract and naturally includes repair-migration naming.
 
@@ -96,6 +92,17 @@ Example shape:
 
 CI exercises both positive and negative manifest cases and verifies the real amd64 release bundle. Tagged release workflows verify the complete manifest before publishing it as a GitHub Release asset.
 
+For RG-140 acceptance, manually running **RouteGate Release** with version
+`v0.2.0` builds and attests the candidate. A disposable Ubuntu runner installs
+the `ci-test` baseline from the same commit, applies the candidate through
+`routegate-update`, and checks the installed version, commit, schema, existing
+subscriptions and VPN traffic. Before retrying the upgrade, the rehearsal
+forces a candidate Agent startup failure and checks that the rollback restores
+the database snapshot, platform files, services, subscriptions and VPN traffic.
+Pull request CI runs the same rehearsal with its versioned test bundle through
+the host transaction. The manual run stores the signed candidate in Actions
+artifacts and skips release publication.
+
 ## Release authenticity and provenance
 
 RG-96A2 adds cryptographic build provenance using GitHub Artifact Attestations and Sigstore.
@@ -119,8 +126,8 @@ The attestation step is pinned to an immutable full commit SHA rather than a mut
 The RouteGate updater must not treat "has a valid Sigstore signature" as sufficient. Verification enforces all of these boundaries:
 
 1. the artifact or manifest digest matches the attestation subject;
-2. the attestation is associated with `ikaevus/RouteGate`;
-3. the signer workflow is exactly `ikaevus/RouteGate/.github/workflows/release.yml`;
+2. the attestation is associated with `routegate/RouteGate`;
+3. the signer workflow is exactly `routegate/RouteGate/.github/workflows/release.yml`;
 4. the attestation predicate is the expected SLSA build-provenance type;
 5. the manifest itself passes the strict RG-96A1 structural and artifact-integrity checks;
 6. the selected artifact matches the requested OS/architecture and its digest matches the verified manifest.
@@ -131,8 +138,8 @@ An operator can perform the same offline-bundle verification with GitHub CLI, fo
 
 ```bash
 gh attestation verify release-manifest.json \
-  --repo ikaevus/RouteGate \
-  --signer-workflow ikaevus/RouteGate/.github/workflows/release.yml \
+  --repo routegate/RouteGate \
+  --signer-workflow routegate/RouteGate/.github/workflows/release.yml \
   --bundle release-manifest.attestation.json
 ```
 
@@ -211,7 +218,7 @@ Update preflight lifecycle events use the existing audit subsystem. The durable 
 
 RG-96C2 extends the same durable update-job history with a manual, read-only `discovery` operation and platform target selection.
 
-An authenticated administrator with `system:manage` can explicitly request discovery. Only that request causes the Manager to contact the fixed official endpoint `https://api.github.com/repos/ikaevus/RouteGate/releases/latest`. C2 does not add a timer, startup check, background poller, configurable repository, release URL, trust root, channel, command, or filesystem path. Redirects are rejected, the request and response are bounded, and unsupported runtime platforms return without performing an outbound request.
+An authenticated administrator with `system:manage` can explicitly request discovery. Only that request causes the Manager to contact the fixed official endpoint `https://api.github.com/repos/routegate/RouteGate/releases/latest`. C2 does not add a timer, startup check, background poller, configurable repository, release URL, trust root, channel, command, or filesystem path. Redirects are rejected, the request and response are bounded, and unsupported runtime platforms return without performing an outbound request.
 
 Discovery parses only bounded release metadata needed for target selection: the tag, release flags, publication time, and asset names/sizes. For supported `linux/amd64` and `linux/arm64` Managers it selects the expected manifest, attestations, checksums, and matching platform bundle by name. Missing required assets produce a successful but non-actionable `incomplete_release` result rather than an update-ready claim.
 

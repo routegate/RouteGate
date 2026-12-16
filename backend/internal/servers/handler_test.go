@@ -154,6 +154,39 @@ func TestUpdateServerPreservesOmittedFields(t *testing.T) {
 	}
 }
 
+func TestUpdateServerClientHostname(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"canonicalize", `{"clientHostname":" VPN.Example.COM. "}`, "vpn.example.com", http.StatusOK},
+		{"clear", `{"clientHostname":""}`, "", http.StatusOK},
+		{"reject IP", `{"clientHostname":"203.0.113.10"}`, "", http.StatusBadRequest},
+		{"reject URL", `{"clientHostname":"https://vpn.example.com"}`, "", http.StatusBadRequest},
+		{"reject dot", `{"clientHostname":"."}`, "", http.StatusBadRequest},
+		{"reject empty label", `{"clientHostname":"vpn..example.com"}`, "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repository := &fakeServerRepository{updated: Server{ID: "server-id"}}
+			handler := testHandler(repository, &fakeRegistrationTokenRepository{})
+			request := httptest.NewRequest(http.MethodPatch, "/api/v1/servers/server-id", strings.NewReader(tc.body))
+			request.SetPathValue("server_id", "server-id")
+			response := httptest.NewRecorder()
+			handler.Update(response, request)
+			if response.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", response.Code, tc.status, response.Body.String())
+			}
+			got := repository.updateInput.ClientHostname
+			if tc.status == http.StatusOK && (got == nil || *got != tc.want) {
+				t.Fatalf("stored hostname = %v, want %q", got, tc.want)
+			}
+			if tc.status == http.StatusBadRequest && got != nil {
+				t.Fatal("invalid hostname reached the repository")
+			}
+		})
+	}
+}
+
 func TestLegacyGetReturnsServer(t *testing.T) {
 	repository := &fakeServerRepository{
 		getByID: Server{

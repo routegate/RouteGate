@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ikaevus/routegate/backend/internal/agents"
 	"github.com/ikaevus/routegate/backend/internal/config"
 )
 
@@ -17,8 +18,8 @@ type Server struct {
 	httpServer *stdhttp.Server
 }
 
-func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) *Server {
-	rootHandler := NewRootHandler(cfg, logger, pool)
+func NewServer(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, exchange agents.RemovalTransport) *Server {
+	rootHandler := NewRootHandler(cfg, logger, pool, exchange)
 
 	return &Server{
 		cfg:    cfg,

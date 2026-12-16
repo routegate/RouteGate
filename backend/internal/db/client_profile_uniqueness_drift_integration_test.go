@@ -166,7 +166,7 @@ func TestClientProfileSchemaInvariantRepairRepairsAlreadyAppliedHistoricalDrift(
 	if err != nil {
 		t.Fatalf("read applied schema version: %v", err)
 	}
-	if version != "000160_traffic_report_checkpoints" {
-		t.Fatalf("applied schema version = %q, want 000160_traffic_report_checkpoints", version)
+	if version != "000171_server_client_hostname" {
+		t.Fatalf("applied schema version = %q, want 000171_server_client_hostname", version)
 	}
 }

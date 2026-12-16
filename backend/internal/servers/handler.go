@@ -219,6 +219,15 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	trimStringPointer(request.PublicIP)
 	trimStringPointer(request.PrivateIP)
 	trimStringPointer(request.Status)
+	if request.ClientHostname != nil {
+		raw := strings.TrimSpace(*request.ClientHostname)
+		host := strings.TrimSuffix(strings.ToLower(raw), ".")
+		if raw != "" && !validClientHostname(host) {
+			httpx.WriteJSON(w, http.StatusBadRequest, httpx.Error("invalid_client_hostname", "Enter a fully qualified DNS hostname."))
+			return
+		}
+		*request.ClientHostname = host
+	}
 
 	if request.Name != nil && *request.Name == "" {
 		httpx.WriteJSON(w, http.StatusBadRequest, httpx.Error("name_required", "Server name is required."))
@@ -238,13 +247,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	server, err := h.servers.UpdateServer(r.Context(), r.PathValue("server_id"), UpdateServerInput{
-		Name:        request.Name,
-		Description: request.Description,
-		Location:    request.Location,
-		Provider:    request.Provider,
-		PublicIP:    request.PublicIP,
-		PrivateIP:   request.PrivateIP,
-		Status:      request.Status,
+		Name:           request.Name,
+		Description:    request.Description,
+		Location:       request.Location,
+		Provider:       request.Provider,
+		PublicIP:       request.PublicIP,
+		PrivateIP:      request.PrivateIP,
+		ClientHostname: request.ClientHostname,
+		Status:         request.Status,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeServerNotFound(w)
@@ -341,8 +351,8 @@ func (h *Handler) CreateRegistrationToken(w http.ResponseWriter, r *http.Request
 		ResourceID:   serverID,
 		Result:       audit.ResultSuccess,
 		Metadata: map[string]any{
-			"token_preview":      audit.MaskSecret(rawToken),
-			"expires_at":         expiresAt,
+			"token_preview":       audit.MaskSecret(rawToken),
+			"expires_at":          expiresAt,
 			"bootstrap_available": agentBootstrapAvailable(h.publicURL, h.buildVersion, h.buildCommit, h.agentInstallerSHA256, h.agentBundleBaseURL),
 		},
 	})
@@ -366,8 +376,29 @@ func (h *Handler) recordAudit(r *http.Request, input audit.EventInput) {
 	h.audit.RecordSafe(r.Context(), input)
 }
 
+func validClientHostname(host string) bool {
+	if len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if strings.IndexFunc(labels[len(labels)-1], func(c rune) bool { return c >= 'a' && c <= 'z' }) < 0 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func changedServerFields(request UpdateServerRequest) []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 8)
 	if request.Name != nil {
 		fields = append(fields, "name")
 	}
@@ -382,6 +413,9 @@ func changedServerFields(request UpdateServerRequest) []string {
 	}
 	if request.PublicIP != nil {
 		fields = append(fields, "public_ip")
+	}
+	if request.ClientHostname != nil {
+		fields = append(fields, "client_hostname")
 	}
 	if request.PrivateIP != nil {
 		fields = append(fields, "private_ip")

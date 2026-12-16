@@ -161,6 +161,27 @@ Advanced reviewers of the new release may separately verify the
 attestations from the **same pinned published tag**. These checks do not
 replace public HTTPS and real-VPN-client acceptance on a disposable VPS.
 
+## Changing a VPN node public IP
+
+For a VPN or Hybrid node, set **Client connection hostname** in its Settings.
+Use a DNS name you control. This addresses VLESS, WireGuard, Shadowsocks and
+MTProto connections. Hysteria2 uses its configured protocol domain for TLS.
+
+1. Verify the listener and the new address from a client network. Point the
+   hostname's DNS records at the new address and verify the lookup.
+2. Save the hostname and the new public IP in the existing node's Settings.
+   Review the before and after endpoints shown in the form before saving.
+3. Refresh devices that still use the old endpoint and test a real client
+   connection. The existing subscription URL serves the new endpoint. Devices
+   using the same DNS name can reconnect after DNS caches expire. Imported
+   static IP profiles need a one-time update.
+
+RouteGate keeps identities, keys and subscription tokens during the change.
+DNS and the VPS address are configured in their respective provider panels.
+To roll back while the old address is still reachable, restore the previous
+DNS records and public IP in the same node. Clearing the optional hostname
+restores IP-first endpoint selection.
+
 ## Installer options
 
 ```text
@@ -269,6 +290,11 @@ Installer log:
 /var/log/routegate-installer.log
 ```
 
+Long operations show their name, the path to the detailed log and a waiting
+message every 15 seconds. The elapsed time indicates how long the installer has
+been waiting for that operation. The terminal reports completion when the
+operation succeeds.
+
 Installation ownership/state:
 
 ```text
@@ -281,7 +307,7 @@ Interrupted-install secrets are temporarily stored under:
 /var/lib/routegate-installer/
 ```
 
-These files are root-only. If a RouteGate-owned installation is marked `installing`, re-running the same command for the same domain resumes with preserved installer secrets. After successful verification, transient secrets are deleted and state becomes `complete`.
+These files are root-only. An installation marked `installing` records the resolved release version and the verified archive SHA-256. To resume, rerun the installer for the same domain and exact release archive. If `latest` has advanced, pass the recorded version explicitly. Older interrupted installs without a recorded checksum require recovery review before retrying. After successful verification, transient secrets are deleted and state becomes `complete`.
 
 When state is `complete`, running the installer again performs health/idempotency checks and exits without reinstalling the platform or rotating credentials.
 
@@ -321,6 +347,19 @@ metadata/manifest.env
 The release workflow verifies SHA-256 checksums and required bundle structure before publication.
 
 Both amd64 and arm64 bundles are published to keep the native packaging contract multi-architecture. **The v0.1.0 Clean VPS installation support boundary is Ubuntu 24.04 LTS amd64**, because that is the architecture that completed the production-like clean-host E2E acceptance.
+
+The **Clean Hybrid install and resume** CI job takes the verified amd64 bundle and
+packaged installer from the same workflow run. It runs them on a fresh Ubuntu
+24.04 runner and checks checksum rejection before APT changes, recovery after a
+simulated certificate issuance failure, administrator activation over HTTPS,
+idempotent re-run, and an authenticated Agent heartbeat after restarting
+PostgreSQL, nginx, Manager and Agent. The same installed Hybrid then runs the
+shared Reality traffic test through the real Agent and sing-box. It verifies
+that two separate device subscription URLs serve the last applied VLESS profile
+over nginx and that a rejected config and sing-box restart preserve both
+subscriptions and actual VPN traffic. HTTPS uses a local certificate authority.
+Public DNS, Let's Encrypt, an external VPN client and a full host reboot are
+tracked in [#715](https://github.com/routegate/RouteGate/issues/715).
 
 ## Security boundaries
 

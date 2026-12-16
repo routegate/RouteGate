@@ -79,6 +79,8 @@ build_architecture() {
       -ldflags "-s -w -X github.com/ikaevus/routegate/backend/internal/buildinfo.Version=${VERSION} -X github.com/ikaevus/routegate/backend/internal/buildinfo.GitCommit=${COMMIT} -X github.com/ikaevus/routegate/backend/internal/buildinfo.BuildDate=${BUILD_DATE} -X github.com/ikaevus/routegate/backend/internal/buildinfo.AgentInstallerSHA256=${AGENT_INSTALLER_SHA256} -X github.com/ikaevus/routegate/backend/internal/buildinfo.AgentBundleBaseURL=${AGENT_BUNDLE_BASE_URL}" \
       -o "$stage_dir/bin/routegate-manager" \
       ./cmd/routegate-manager
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
+      -o "$stage_dir/bin/routegate-migrate" ./cmd/routegate-migrate
   )
 
   log "Building Agent for linux/${arch}."
@@ -102,6 +104,22 @@ build_architecture() {
   cp "$ROOT_DIR/deploy/systemd/routegate-maintenance-dispatch.socket" "$stage_dir/systemd/"
   cp "$ROOT_DIR/deploy/systemd/routegate-maintenance-dispatch@.service" "$stage_dir/systemd/"
   cp "$ROOT_DIR/deploy/nginx/routegate.conf.example" "$stage_dir/nginx/"
+  # A fixed-entry Python archive keeps the verifier and launcher version
+  # together and does not import from the operator's working directory.
+  python3 - "$ROOT_DIR/scripts" "$stage_dir/tools/routegate-credential-recovery" <<'PYTHON'
+from pathlib import Path
+import sys
+from zipfile import ZipFile
+
+source, output = map(Path, sys.argv[1:])
+with output.open('wb') as stream:
+    stream.write(b'#!/usr/bin/python3 -I\n')
+    with ZipFile(stream, 'w') as archive:
+        archive.writestr('__main__.py', (source / 'rg140_recovery_cli.py').read_bytes())
+        archive.writestr('scripts/__init__.py', b'')
+        for name in ('rg140_credential_recovery.py', 'rg140_pin_writer.py'):
+            archive.writestr('scripts/' + name, (source / name).read_bytes())
+PYTHON
   cp "$ROOT_DIR/scripts/routegate-recovery" "$stage_dir/tools/"
   cp "$ROOT_DIR/scripts/release_manifest.py" "$stage_dir/tools/"
   cp "$ROOT_DIR/scripts/routegate-update-bootstrap.sh" "$stage_dir/tools/"
@@ -128,11 +146,12 @@ EOF_MANIFEST
     cp "$ROOT_DIR/NOTICE" "$stage_dir/metadata/NOTICE"
   fi
 
-  chmod 0755 "$stage_dir/bin/routegate-manager" "$stage_dir/bin/routegate-agent"
+  chmod 0755 "$stage_dir/bin/routegate-migrate" "$stage_dir/bin/routegate-manager" "$stage_dir/bin/routegate-agent"
   find "$stage_dir" -type d -exec chmod 0755 {} +
   find "$stage_dir" -type f ! -path '*/bin/*' -exec chmod 0644 {} +
   chmod 0755 \
     "$stage_dir/tools/routegate-recovery" \
+    "$stage_dir/tools/routegate-credential-recovery" \
     "$stage_dir/tools/routegate-update-bootstrap.sh" \
     "$stage_dir/tools/routegate-update-transaction.sh" \
     "$stage_dir/tools/routegate-update-verified.sh" \

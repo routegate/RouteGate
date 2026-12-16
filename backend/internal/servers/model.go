@@ -30,6 +30,7 @@ type Server struct {
 	Provider       string    `json:"provider,omitempty"`
 	PublicIP       string    `json:"publicIp,omitempty"`
 	PrivateIP      string    `json:"privateIp,omitempty"`
+	ClientHostname string    `json:"clientHostname,omitempty"`
 	Status         string    `json:"status"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
@@ -89,13 +90,14 @@ type CreateServerInput struct {
 }
 
 type UpdateServerInput struct {
-	Name        *string
-	Description *string
-	Location    *string
-	Provider    *string
-	PublicIP    *string
-	PrivateIP   *string
-	Status      *string
+	ClientHostname *string
+	Name           *string
+	Description    *string
+	Location       *string
+	Provider       *string
+	PublicIP       *string
+	PrivateIP      *string
+	Status         *string
 }
 
 type UpdateServerGeographyInput struct {
