@@ -5,6 +5,10 @@ const githubUrl = 'https://github.com/routegate/RouteGate'
 const docsUrl = `${githubUrl}/tree/main/docs`
 const installGuideUrl = `${githubUrl}/blob/main/docs/guides/first-install.md`
 const releasesUrl = `${githubUrl}/releases`
+const previewTag = 'v0.2.0-rc.3'
+const previewReleaseUrl = `${releasesUrl}/tag/${previewTag}`
+const previewInstallerSha256 = 'e2006a4cd01010dcaa386a8fe189ca92ecd9ded2654c3e6c1d896e34c9ceb53f'
+const previewCommand = `(work=$(mktemp -d) && trap 'rm -rf -- "$work"' EXIT && curl --fail --silent --show-error --location "${releasesUrl}/download/${previewTag}/install.sh" --output "$work/install.sh" && printf '%s  %s\\n' '${previewInstallerSha256}' "$work/install.sh" | sha256sum --check - && sudo bash "$work/install.sh" --version '${previewTag}')`
 const securityUrl = `${githubUrl}/blob/main/SECURITY.md`
 const licenseUrl = `${githubUrl}/blob/main/LICENSE`
 const sourceCodeUrl = `${githubUrl}/blob/main/agent/internal/diagnostics/diagnostics.go#L22-L35`
@@ -318,6 +322,14 @@ export function App({ initialLocale: requestedLocale }: { initialLocale?: Locale
               <a href={`${githubUrl}/issues/715`} target="_blank" rel="noreferrer">{t.deployment.commandStatusLink}<span>↗</span></a>
             </div>
           </div>
+          <details className="install-panel">
+            <summary className="install-unavailable">{t.deployment.previewTitle} {previewTag}</summary>
+            <p className="install-unavailable">{t.deployment.previewNote}</p>
+            <pre className="install-unavailable" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}><code>{previewCommand}</code></pre>
+            <div className="install-panel-footer">
+              <a href={previewReleaseUrl} target="_blank" rel="noreferrer">{t.deployment.previewReleaseLink}<span>↗</span></a>
+            </div>
+          </details>
         </section>
 
         <section className="section product-section container" id="product">
