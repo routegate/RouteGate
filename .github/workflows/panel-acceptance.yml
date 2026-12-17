@@ -1,0 +1,34 @@
+name: Isolated panel update acceptance
+on:
+  push:
+    branches: [temp/rg140-panel-prep-233607ee]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '17091056056'
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: 49999817905
+          path: ${{ runner.temp }}/baseline
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '17123666493'
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: 50067611055
+          path: ${{ runner.temp }}/baseline/update-rehearsal
+      - name: Install browser driver
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Exercise panel on disposable Hybrid
+        run: bash scripts/hybrid-disposable-installer-e2e.sh "$RUNNER_TEMP/baseline" --signed-upgrade
