@@ -1,0 +1,46 @@
+name: Signed candidate clean Hybrid
+on:
+  push:
+    branches: [temp/rg140-fresh-233607ee]
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  fresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 233607ee129dfa938fcf95a19fddee4aa19f514a
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '17123666493'
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: 50067611055
+          path: dist
+      - name: Verify origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verify() {
+            gh attestation verify "dist/$1" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --predicate-type https://slsa.dev/provenance/v1 --bundle "dist/$2.attestation.json"
+          }
+          verify install.sh installer-scripts
+          verify release-manifest.json release-manifest
+          verify routegate-v0.2.0-linux-amd64.tar.gz release-bundles
+      - name: Fresh install, resume, client traffic and endpoint change
+        run: |
+          f=scripts/hybrid-disposable-installer-e2e.sh
+          sed -i 's/^version=ci-test$/version=v0.2.0/;39,45d;294s/ .$//;295d' "$f"
+          bash -n "$f"
+          bash "$f" dist
+      - name: Check database roles and default activation
+        run: |
+          sudo grep -Eq '^ROUTEGATE_DATABASE_MIGRATION_MODE="?external"?$' /etc/routegate/manager.env
+          test "$(sudo -u postgres psql -XAtd routegate -c "select count(*) from pg_roles where rolname='routegate_runtime' and rolcanlogin and not rolsuper and not rolcreaterole and not rolcreatedb and not rolbypassrls and oid<>(select datdba from pg_database where datname=current_database())")" = 1
+          test "$(sudo -u postgres psql -XAtd routegate -c 'select max(version) from public.schema_migrations')" = 000171_server_client_hostname
+          test "$(sudo -u postgres psql -XAtd routegate -c "select count(*) from pg_namespace where nspname='routegate_dispatch'")" = 0
