@@ -1,0 +1,58 @@
+name: NL rc5 anonymous delivery check
+on:
+  push:
+    branches: [temp/nl5-direct]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Stage exact verified public artifact on temporary branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          work=$(mktemp -d)
+          bundle=routegate-v0.2.0-rc.5-bundles.zip
+          cp nl-auto.sh "$work/"
+          cd "$work"
+          gh api repos/routegate/RouteGate/actions/artifacts/17091056056/zip > "$bundle"
+          echo "f01defeb94128389f253af58edb7e128952c33700b708737bd35fbf8e16c1b41  $bundle" | sha256sum -c -
+          sudo install -d -o root -g root -m 0755 /usr/local/lib/routegate
+          sudo bash "$GITHUB_WORKSPACE/scripts/routegate-update-verified.sh" install-verifier
+          python3 -I -m zipfile -e "$bundle" .
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin bash "$GITHUB_WORKSPACE/scripts/routegate-update-verified.sh" verify \
+            --manifest "$work/release-manifest.json" --manifest-attestation "$work/release-manifest.attestation.json" \
+            --checksums "$work/SHA256SUMS" --bundle "$work/routegate-v0.2.0-rc.5-linux-amd64.tar.gz" \
+            --bundle-attestation "$work/release-bundles.attestation.json"
+          git init -b nl5-package
+          git add -- "$bundle" nl-auto.sh
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Temporary NL rc.5 verified package'
+          gh auth setup-git
+          git push https://github.com/routegate/RouteGate.git HEAD:refs/heads/nl5-package
+      - run: |
+          bash -n nl-auto.sh
+          set -Eeuo pipefail
+          work=$(mktemp -d)
+          script_dir=$PWD/scripts
+          echo 'Downloading RouteGate v0.2.0-rc.5...'
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 180 --retry 2 --max-filesize 50000000 \
+            https://raw.githubusercontent.com/routegate/RouteGate/nl5-package/routegate-v0.2.0-rc.5-bundles.zip -o "$work/candidate.zip"
+          cd "$work"
+          echo 'f01defeb94128389f253af58edb7e128952c33700b708737bd35fbf8e16c1b41  candidate.zip' | sha256sum -c -
+          python3 -I -m zipfile -e candidate.zip .
+          jq -e '.version=="v0.2.0-rc.5" and .commit=="d510daaaf42d2533ee0a719a72438e867bcdfb4c"' release-manifest.json >/dev/null
+          args=(--manifest "$work/release-manifest.json"
+           --manifest-attestation "$work/release-manifest.attestation.json"
+           --checksums "$work/SHA256SUMS"
+           --bundle "$work/routegate-v0.2.0-rc.5-linux-amd64.tar.gz"
+           --bundle-attestation "$work/release-bundles.attestation.json")
+          sudo install -d -o root -g root -m 0755 /usr/local/lib/routegate
+          :
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin bash "$script_dir/routegate-update-verified.sh" verify "${args[@]}"
