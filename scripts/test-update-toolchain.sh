@@ -538,6 +538,63 @@ test_hybrid_transaction_rolls_back_on_term_during_health_check() {
   populate_vpn_host "$root"
   make_management_stubs "$stubs"
   make_transaction_bundle "$bundle" hybrid-term valid
+  # Both HTTP and TLS server blocks must converge while all unrelated
+  # directives remain untouched. Use pinned historical bytes in CI.
+  local site="$root/etc/nginx/sites-available/routegate"
+  local original="$TMP_DIR/nginx-historical.conf"
+  local expected="$TMP_DIR/nginx-expected.conf"
+  mkdir -p "$root/etc/nginx/sites-available" "$root/etc/nginx/sites-enabled"
+  if [[ ${ROUTEGATE_TEST_HISTORICAL_RELEASES:-0} == 1 ]]; then
+    git -C "$ROOT_DIR" show v0.2.0-rc.2:deploy/nginx/routegate.conf.example >"$original"
+  else
+    cat >"$original" <<'EOF_NGINX'
+server {
+    listen 80;
+    root /var/www/routegate;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    location /sub/ {
+        access_log off;
+        proxy_pass http://127.0.0.1:8080;
+    }
+    location /api/ {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+EOF_NGINX
+  fi
+  # Mirror the TLS virtual host without changing the historical HTTP block.
+  python3 - "$original" "$expected" <<'PY_NGINX_FIXTURE'
+from pathlib import Path
+import sys
+original, expected = map(Path, sys.argv[1:])
+http, marker, remainder = original.read_text().partition("\n# Hybrid Hysteria2")
+tls = http.replace("listen 80;", "listen 443 ssl;").replace("listen [::]:80;", "listen [::]:443 ssl;")
+tls = tls.replace("root /var/www/routegate;", "ssl_certificate /custom/fullchain.pem;\n    root /var/www/routegate;")
+text = http + "\n" + tls + marker + remainder
+original.write_text(text)
+expected.write_text(text.replace('add_header Referrer-Policy "strict-origin-when-cross-origin" always;',
+                                 'add_header Referrer-Policy "no-referrer" always;')
+                    .replace("        proxy_pass http://127.0.0.1:8080;",
+                             "        proxy_hide_header Referrer-Policy;\n        proxy_pass http://127.0.0.1:8080;"))
+PY_NGINX_FIXTURE
+  cp "$original" "$site"
+  ln -s ../sites-available/routegate "$root/etc/nginx/sites-enabled/routegate"
+  sudo chown root:root "$root/etc" "$root/etc/nginx" "$root/etc/nginx/sites-available" "$root/etc/nginx/sites-enabled" "$site"
+  cat >"$stubs/nginx" <<'EOF_NGINX_TEST'
+#!/usr/bin/env bash
+[[ "$*" == -t ]]
+EOF_NGINX_TEST
+  chmod 0755 "$stubs/nginx"
+  # A modified subscription route is not a recognized historical layout.
+  local unsupported="$TMP_DIR/nginx-unsupported.conf"
+  sed '0,/access_log off;/s//access_log on;/' "$original" >"$unsupported"
+  sudo cp "$unsupported" "$site"
+  if run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "" hybrid >"$log" 2>&1; then
+    fail "unsupported historical nginx layout unexpectedly passed"
+  fi
+  cmp "$unsupported" "$site" || fail "nginx preflight modified unsupported site"
+  assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-old'
+  sudo cp "$original" "$site"
   cat >"$stubs/curl" <<'EOF_CURL'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -562,6 +619,8 @@ EOF_PG_RESTORE
   fi
   [[ -f "$stubs/term-sent" ]] || fail "health check did not interrupt the updater after both binaries were installed"
   [[ -f "$stubs/database-restored" ]] || fail "interrupted Hybrid rollback skipped database restore"
+  cmp "$original" "$site" || fail "interrupted Hybrid rollback changed the historical nginx site"
+  assert_file_contains "$log" "historical nginx site restored byte-for-byte"
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-old'
   assert_file_contains "$root/usr/local/bin/routegate-agent" 'agent-old'
   assert_file_contains "$root/var/www/routegate/index.html" 'frontend-old'
@@ -570,6 +629,10 @@ EOF_PG_RESTORE
   run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "" hybrid >/dev/null
   assert_file_contains "$root/usr/local/bin/routegate-manager" 'manager-hybrid-term'
   assert_file_contains "$root/usr/local/bin/routegate-agent" 'agent-hybrid-term'
+  cmp "$expected" "$site" || fail "nginx policy migration changed unrelated settings or missed a proxy"
+  run_control_plane_transaction "$root" "$bundle" "$backups" "$stubs" "" hybrid >/dev/null
+  cmp "$expected" "$site" || fail "nginx policy migration is not idempotent"
+  [[ -L "$root/etc/nginx/sites-enabled/routegate" ]] || fail "nginx migration replaced the enabled symlink"
 }
 
 test_transaction_rolls_back_platform_and_absent_toolchain_on_validation_failure() {

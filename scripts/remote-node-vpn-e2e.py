@@ -504,7 +504,8 @@ def setup_target(stack, work, hybrid):
 
 def rehearse_hybrid_rollback(updater, timeout, work):
     agent = Path("/usr/local/bin/routegate-agent")
-    platform = (agent, Path("/usr/local/bin/routegate-manager"), Path("/var/www/routegate/index.html"))
+    platform = (agent, Path("/usr/local/bin/routegate-manager"), Path("/var/www/routegate/index.html"),
+                Path("/etc/nginx/sites-available/routegate"))
     original_hashes = run("sha256sum", *(str(path) for path in platform))
     baseline = work / "rollback-agent.sha256"
     baseline.write_bytes(original_hashes.splitlines(keepends=True)[0])
@@ -640,9 +641,7 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
                     "Installed updater does not match the independently trusted canonical toolchain")
         run("/usr/local/sbin/routegate-update", "verify", *release_args, timeout=timeout)
         print("[hybrid-vpn-e2e] Promoted installed verifier accepts the canonical signature.", flush=True)
-    # Strict post-upgrade headers are checked separately below, so we can
-    # first collect proof of schema, signature, rollback and payload continuity.
-    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link, legacy_proxy=legacy_rc2)
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
     print(f"[hybrid-vpn-e2e] {baseline} upgraded to {target} with existing subscriptions and VPN traffic.",
           flush=True)
     print("[hybrid-vpn-e2e] The same VLESS connection carried traffic before and after rollback and update.",

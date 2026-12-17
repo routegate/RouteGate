@@ -28,6 +28,8 @@ DB_BASELINE_SCHEMA=""
 ROLE=""
 TARGET_ARCH=""
 MUTATED=0
+NGINX_MUTATED=0
+NGINX_SITE=""
 DB_MAY_BE_MUTATED=0
 STAGE=initializing
 # Exit 75 is a fixed machine-readable boundary meaning the transaction mutated
@@ -132,6 +134,151 @@ trusted_path_is_secure() {
     rg_update_die "$label is group/world writable: $path"
     return 1
   }
+}
+
+# Reconcile only the known historical RouteGate Referrer-Policy layout.
+# Never replace a live virtual host with the release template (TLS, Certbot,
+# custom DNS and unrelated server blocks belong to the administrator).
+validate_nginx_site_path() {
+  local site=$1 enabled path
+  [[ -f "$site" && ! -L "$site" && $(stat -c '%h' -- "$site") == 1 ]] || return 1
+  enabled=$(rg_update_path /etc/nginx/sites-enabled/routegate) || return 1
+  for path in "$(rg_update_path /etc)" "$(rg_update_path /etc/nginx)" \
+    "$(dirname "$site")" "$(dirname "$enabled")"; do
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+    trusted_path_is_secure "$path" "nginx site parent" || return 1
+  done
+  trusted_path_is_secure "$site" "nginx site" || return 1
+  [[ -L "$enabled" && $(readlink -f -- "$enabled") == "$site" ]] || {
+    rg_update_die "historical RouteGate nginx site is not the expected enabled virtual host"
+    return 1
+  }
+}
+
+prepare_nginx_referrer_migration() {
+  local role=$1 site
+  rg_update_role_has_management "$role" || return 0
+  site=$(rg_update_path /etc/nginx/sites-available/routegate) || return 1
+  [[ -e "$site" || -L "$site" ]] || return 0
+  [[ -f "$site" && ! -L "$site" && $(stat -c '%h' -- "$site") == 1 ]] || return 1
+  # The exact historical directive is the only migration trigger.
+  grep -Fq 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' "$site" || return 0
+  validate_nginx_site_path "$site" || return 1
+  rg_update_require_commands nginx cmp mv readlink || return 1
+  nginx -t >/dev/null 2>&1 || return 1
+  cp -a -- "$site" "$WORK_DIR/nginx-routegate.original" || return 1
+  python3 - "$WORK_DIR/nginx-routegate.original" "$WORK_DIR/nginx-routegate.candidate" <<'PY_NGINX' || return 1
+from pathlib import Path
+import re
+import sys
+
+source, output = map(Path, sys.argv[1:])
+lines = source.read_bytes().decode("utf-8").splitlines(keepends=True)
+old = 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;'
+new = 'add_header Referrer-Policy "no-referrer" always;'
+hide = "proxy_hide_header Referrer-Policy;"
+root = "root /var/www/routegate;"
+proxy = "proxy_pass http://127.0.0.1:8080;"
+
+
+def require(condition):
+    if not condition:
+        raise SystemExit("Unsupported historical RouteGate nginx layout; administrator review required")
+
+
+# Recognize only the normal multi-line nginx/Certbot block structure.
+# Ambiguous braces, nonstandard server/location syntax or nested proxy rules
+# are deliberately not rewritten. Comments and every unrelated byte survive.
+stack, servers = [], []
+for i, line in enumerate(lines):
+    code = line.split("#", 1)[0].strip()
+    if not code:
+        continue
+    if code == "}":
+        require(stack)
+        stack.pop()
+    elif code.endswith("{") and code.count("{") == 1 and "}" not in code:
+        block = {"name": code[:-1].strip(), "start": i, "direct": [], "children": []}
+        if stack:
+            stack[-1]["children"].append(block)
+        else:
+            require(block["name"] == "server")
+            servers.append(block)
+        stack.append(block)
+    else:
+        require(stack and "{" not in code and "}" not in code and code.endswith(";"))
+        stack[-1]["direct"].append((i, code))
+require(not stack)
+replace, insertions = {}, {}
+for server in servers:
+    directives = server["direct"]
+    old_rows = [i for i, code in directives if code == old]
+    if not old_rows or root not in [code for _, code in directives]:
+        continue
+    require(len(old_rows) == 1)
+    require(sum(code.lower().startswith("add_header referrer-policy ") for _, code in directives) == 1)
+    for name in ("location /sub/", "location /api/"):
+        matches = [block for block in server["children"] if block["name"] == name]
+        require(len(matches) == 1)
+        block = matches[0]
+        direct = block["direct"]
+        require(not block["children"])
+        require(not any(code.lower().startswith(("add_header ", "include ", "proxy_pass_header ")) for _, code in direct))
+        proxies = [(i, code) for i, code in direct if code.startswith("proxy_pass ")]
+        require(len(proxies) == 1 and proxies[0][1] == proxy)
+        if name == "location /sub/":
+            require("access_log off;" in [code for _, code in direct])
+        hidden = [code for _, code in direct if code.lower().startswith("proxy_hide_header referrer-policy")]
+        require(len(hidden) <= 1 and (not hidden or hidden[0] == hide))
+        if not hidden:
+            pos = proxies[0][0]
+            indentation = re.match(r"[ \t]*", lines[pos]).group(0)
+            newline = "\r\n" if lines[pos].endswith("\r\n") else "\n"
+            insertions[pos] = indentation + hide + newline
+    replace[old_rows[0]] = lines[old_rows[0]].replace(old, new, 1)
+require(replace)
+output.write_bytes("".join(insertions.get(i, "") + replace.get(i, line)
+                           for i, line in enumerate(lines)).encode("utf-8"))
+PY_NGINX
+  NGINX_SITE=$site
+}
+
+replace_nginx_site() {
+  local source=$1 tmp
+  validate_nginx_site_path "$NGINX_SITE" || return 1
+  tmp=$(mktemp "$(dirname "$NGINX_SITE")/.routegate-policy.XXXXXX") || return 1
+  if ! cp -a -- "$NGINX_SITE" "$tmp" || ! cat -- "$source" >"$tmp" || ! mv -fT -- "$tmp" "$NGINX_SITE"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+apply_nginx_referrer_migration() {
+  [[ -n "$NGINX_SITE" ]] || return 0
+  validate_nginx_site_path "$NGINX_SITE" || return 1
+  cmp -s -- "$NGINX_SITE" "$BACKUP_DIR/nginx-routegate.conf" || {
+    rg_update_die "nginx site changed after backup; refusing to overwrite it"
+    return 1
+  }
+  NGINX_MUTATED=1
+  replace_nginx_site "$WORK_DIR/nginx-routegate.candidate" || return 1
+  nginx -t >/dev/null 2>&1 || return 1
+  systemctl reload nginx || return 1
+  log "historical nginx referrer policy reconciled; existing TLS and site settings preserved"
+}
+
+restore_nginx_referrer_migration() {
+  [[ "$NGINX_MUTATED" == 1 ]] || return 0
+  validate_nginx_site_path "$NGINX_SITE" || return 1
+  if ! cmp -s -- "$NGINX_SITE" "$BACKUP_DIR/nginx-routegate.conf"; then
+    cmp -s -- "$NGINX_SITE" "$WORK_DIR/nginx-routegate.candidate" || {
+      rg_update_die "nginx site changed independently; original backup retained"
+      return 1
+    }
+    replace_nginx_site "$BACKUP_DIR/nginx-routegate.conf" || return 1
+  fi
+  nginx -t >/dev/null 2>&1 && systemctl reload nginx || return 1
+  log "historical nginx site restored byte-for-byte"
 }
 
 validate_trusted_toolchain_security() {
@@ -410,6 +557,7 @@ rollback() {
   local platform_rollback_rc=0
   local dispatch_rollback_rc=0
   local toolchain_rollback_rc=0
+  local nginx_rollback_rc=0
   trap - ERR INT TERM
   set +e
 
@@ -422,6 +570,7 @@ rollback() {
       || toolchain_rollback_rc=$?
     restore_dispatch_units_backup "$ROLE" "$BACKUP_DIR" \
       || dispatch_rollback_rc=$?
+    restore_nginx_referrer_migration || nginx_rollback_rc=$?
     if ((toolchain_rollback_rc == 0)); then
       validate_trusted_toolchain_security || toolchain_rollback_rc=$?
     fi
@@ -438,12 +587,15 @@ rollback() {
       printf '[routegate-update-transaction] WARNING: trusted updater rollback reported exit %d; backup=%s\n' \
         "$toolchain_rollback_rc" "$BACKUP_DIR" >&2
     fi
+    if ((nginx_rollback_rc != 0)); then
+      printf '[routegate-update-transaction] WARNING: nginx rollback incomplete; backup=%s\n' "$BACKUP_DIR" >&2
+    fi
     if ((RG_UPDATE_DB_RESTORE_RC != 0)); then
       printf '[routegate-update-transaction] WARNING: database restore reported exit %d; backup=%s\n' \
         "$RG_UPDATE_DB_RESTORE_RC" "$BACKUP_DIR" >&2
     fi
 
-    if ((platform_rollback_rc != 0 || dispatch_rollback_rc != 0 || toolchain_rollback_rc != 0 || RG_UPDATE_DB_RESTORE_RC != 0)); then
+    if ((platform_rollback_rc != 0 || dispatch_rollback_rc != 0 || toolchain_rollback_rc != 0 || nginx_rollback_rc != 0 || RG_UPDATE_DB_RESTORE_RC != 0)); then
       printf '[routegate-update-transaction] WARNING: rollback completeness is unknown; reporting reserved exit %d\n' \
         "$ROLLBACK_INCOMPLETE_EXIT" >&2
       rc=$ROLLBACK_INCOMPLETE_EXIT
@@ -548,6 +700,8 @@ main() {
     "$TARGET_ARCH" \
     "$WORK_DIR"
   validate_dispatch_candidate "$ROLE" "$WORK_DIR"
+  STAGE=nginx_referrer_preflight
+  prepare_nginx_referrer_migration "$ROLE"
 
   if rg_update_role_has_management "$ROLE"; then
     DB_URL=$(rg_update_read_administrative_database_url)
@@ -564,6 +718,9 @@ main() {
   fi
   rg_update_create_toolchain_backup "$BACKUP_DIR"
   create_dispatch_units_backup "$ROLE" "$BACKUP_DIR"
+  if [[ -n "$NGINX_SITE" ]]; then
+    cp -a -- "$WORK_DIR/nginx-routegate.original" "$BACKUP_DIR/nginx-routegate.conf"
+  fi
   trap rollback ERR
   trap 'rollback 130' INT
   trap 'rollback 143' TERM
@@ -571,6 +728,9 @@ main() {
   STAGE=apply
   MUTATED=1
   rg_update_apply_role_files "$ROLE" "$WORK_DIR"
+
+  STAGE=nginx_referrer_migration
+  apply_nginx_referrer_migration
 
   STAGE=health
   if rg_update_role_has_management "$ROLE"; then

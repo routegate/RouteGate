@@ -94,8 +94,22 @@ blindly replacing custom TLS configuration. The fixture accepts only the
 specific old header pair when measuring historical payload continuity,
 then requires the canonical single no-referrer header after upgrade. Any
 remaining proxy difference is a distinct release blocker, not a passed gate.
-The signed historical update and rollback remain unproven. Publication remains
-tag-push-only; a manual rehearsal must not create or move a release or tag.
+[Manual run 38](https://github.com/routegate/RouteGate/actions/runs/50166900073)
+built and signed the candidate, passed ci-test Hybrid and exercised real RC.2
+rollback (including the database and persistent VLESS stream), followed by
+canonical verified upgrade and verifier promotion. RC.2 acceptance failed at
+the strict post-upgrade Referrer-Policy check: the historical duplicate
+survived. The transaction now reconciles only the recognized legacy nginx
+layout, preserves unrelated site directives, retains the original in its
+backup, validates nginx before/after change, reloads it and restores the
+original on rollback. Unknown layouts fail closed. The existing interrupted
+Hybrid transaction fixture tests exact nginx rollback, convergence and
+repeated application, and the real Hybrid rehearsal checks the nginx hash on
+rollback and the strict single policy immediately after upgrade. Local
+function-level rehearsal using the pinned historical HTTP/TLS template and
+stubbed service commands passed; real nginx/systemd acceptance is pending.
+Publication remains tag-push-only; a manual rehearsal must not create or move
+a release or tag.
 
 No release, tag rewrite, main change, host deployment or fork deletion is
 authorized by this checkpoint. The isolated legacy installation-to-canonical

@@ -37,6 +37,17 @@ Role ownership is intentionally narrow:
 | VPN | Agent binary and Agent systemd unit only. |
 | Hybrid | Manager + Web UI + migrations + Agent through the shared update core. |
 
+On Management and Hybrid only, the transaction recognizes the historical
+RouteGate nginx virtual host with the old Referrer-Policy directive. It
+reconciles the policy and the two managed proxy locations without replacing
+the virtual host or its TLS settings. It validates the existing and candidate
+nginx configuration with `nginx -t`, reloads nginx, and retains the original
+in the transaction backup. A failed operation restores the original and
+reloads nginx; incomplete restoration is reported through the existing
+rollback-incomplete boundary. Unrecognized legacy layouts require
+administrator review rather than an automatic rewrite. An already canonical
+site is unchanged.
+
 VPN runtimes such as sing-box, WireGuard, Hysteria2, Shadowsocks, and MTProto remain outside the platform-update transaction. A Manager/Agent/UI update should preserve the data plane whenever possible.
 
 Backups and apply steps use explicit error propagation instead of depending on Bash `set -e` behavior inside conditional callers. Rollback is best-effort across the remaining restore steps but returns failure when database, file, or systemd recovery is incomplete.
