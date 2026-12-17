@@ -58,7 +58,7 @@ func TestPlatformUpdateStagerRejectsUnexpectedExistingRootMode(t *testing.T) {
 
 func TestPlatformUpdateRedirectPolicyAllowsOnlyGitHubHTTPSClosure(t *testing.T) {
 	allowed := []string{
-		"https://github.com/ikaevus/RouteGate/releases/download/v1.2.3/file",
+		"https://github.com/routegate/RouteGate/releases/download/v1.2.3/file",
 		"https://release-assets.githubusercontent.com/github-production-release-asset/file",
 		"https://objects.githubusercontent.com/file",
 	}

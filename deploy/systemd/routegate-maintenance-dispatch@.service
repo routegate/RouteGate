@@ -1,6 +1,6 @@
 [Unit]
 Description=RouteGate privileged maintenance dispatcher
-Documentation=https://github.com/ikaevus/RouteGate
+Documentation=https://github.com/routegate/RouteGate
 After=local-fs.target
 
 [Service]

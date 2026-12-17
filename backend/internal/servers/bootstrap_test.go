@@ -26,7 +26,7 @@ func TestBuildAgentBootstrapCommand(t *testing.T) {
 	for _, fragment := range []string{
 		"( tmp=$(mktemp)",
 		"trap 'rm -f \"$tmp\"' EXIT",
-		"https://raw.githubusercontent.com/ikaevus/RouteGate/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/install-agent.sh",
+		"https://raw.githubusercontent.com/routegate/RouteGate/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/install-agent.sh",
 		"'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \"$tmp\" | sha256sum -c -",
 		"ROUTEGATE_MANAGER_URL='https://manager.routegate.example'",
 		"ROUTEGATE_REGISTRATION_TOKEN='rg_reg_secret'",
@@ -114,7 +114,7 @@ func TestBuildAgentBootstrapCommandSupportsCommitAddressedBundleSource(t *testin
 	for _, fragment := range []string{
 		"ROUTEGATE_VERSION='production-like'",
 		"ROUTEGATE_BUNDLE_BASE_URL='https://manager.routegate.example/bootstrap/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
-		"https://raw.githubusercontent.com/ikaevus/RouteGate/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/install-agent.sh",
+		"https://raw.githubusercontent.com/routegate/RouteGate/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/install-agent.sh",
 	} {
 		if !strings.Contains(command, fragment) {
 			t.Fatalf("bootstrap command %q does not contain %q", command, fragment)

@@ -1,6 +1,6 @@
 [Unit]
 Description=RouteGate Manager
-Documentation=https://github.com/ikaevus/RouteGate
+Documentation=https://github.com/routegate/RouteGate
 After=network-online.target postgresql.service
 Wants=network-online.target
 

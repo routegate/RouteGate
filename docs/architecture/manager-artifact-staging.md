@@ -34,7 +34,7 @@ Candidate version, runtime platform, and the required asset names/sizes are reco
 
 For a stageable candidate, Manager downloads exactly the C2-required asset set from the fixed namespace:
 
-`https://github.com/ikaevus/RouteGate/releases/download/<version>/<asset>`
+`https://github.com/routegate/RouteGate/releases/download/<version>/<asset>`
 
 The required set is:
 

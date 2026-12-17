@@ -166,7 +166,7 @@ test_validation_helpers() {
   assert_true "accepts a semantic release tag" validate_release_version v1.2.3
   assert_false "rejects a release selector with a slash" validate_release_version feature/test
 
-  assert_true "accepts HTTPS artifact URLs" validate_artifact_url "https://github.com/ikaevus/RouteGate/releases/download/v1.2.3/bundle.tar.gz"
+  assert_true "accepts HTTPS artifact URLs" validate_artifact_url "https://github.com/routegate/RouteGate/releases/download/v1.2.3/bundle.tar.gz"
   assert_true "accepts HTTPS artifact URLs with a query" validate_artifact_url "https://downloads.example.org/bundle.tar.gz?signature=value"
   assert_false "rejects HTTP artifact URLs" validate_artifact_url "http://downloads.example.org/bundle.tar.gz"
   assert_false "rejects artifact URL credentials" validate_artifact_url "https://user:pass@downloads.example.org/bundle.tar.gz"
@@ -239,7 +239,7 @@ test_artifact_urls() {
   output=$(artifact_urls v1.2.3 amd64 | paste -sd '|')
   assert_equal \
     "constructs versioned release URLs" \
-    "https://github.com/ikaevus/RouteGate/releases/download/v1.2.3/routegate-v1.2.3-linux-amd64.tar.gz|https://github.com/ikaevus/RouteGate/releases/download/v1.2.3/SHA256SUMS" \
+    "https://github.com/routegate/RouteGate/releases/download/v1.2.3/routegate-v1.2.3-linux-amd64.tar.gz|https://github.com/routegate/RouteGate/releases/download/v1.2.3/SHA256SUMS" \
     "$output"
 }
 

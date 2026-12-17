@@ -43,11 +43,10 @@ Successful CI tests with temporary test TLS are not proof of real external
 first-install acceptance. Release-dependent security and subscription
 continuity issues must also be reviewed.
 
-A note in [Manager artifact staging](architecture/manager-artifact-staging.md)
-contains the historical `ikaevus/RouteGate` release trust namespace. This is
-a **security-sensitive implementation boundary**, not a public download link.
-Do not change the trust/signer identity merely to fix documentation branding;
-that migration requires a separate reviewed code-and-provenance change.
+[Manager artifact staging](architecture/manager-artifact-staging.md) uses
+`routegate/RouteGate` for GitHub release downloads. The installer and Agent
+use that same repository by default. Keep the signer identity pinned to the
+reviewed release workflow.
 
 ## Keeping this documentation accurate
 

@@ -61,7 +61,7 @@ const token = page => page.evaluate(() => localStorage.getItem('routegate.auth.t
 test('update check distinguishes missing releases, incomplete releases and unversioned builds', async () => {
   const { page, state } = await fixture(200);
   const cases = [
-    [{ currentVersion: 'ci-test', availability: 'no_release', source: 'github:ikaevus/RouteGate/releases/latest' },
+    [{ currentVersion: 'ci-test', availability: 'no_release', source: 'github:routegate/RouteGate/releases/latest' },
       'The configured update source returned no release'],
     [{ currentVersion: 'ci-test', availability: 'incomplete_release', candidateVersion: 'v0.1.0',
       missingAssets: ['release-manifest.json'] }, 'The published release is missing required files'],

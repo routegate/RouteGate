@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	platformUpdateReleaseBaseURL = "https://github.com/ikaevus/RouteGate/releases/download"
+	platformUpdateReleaseBaseURL = "https://github.com/routegate/RouteGate/releases/download"
 	platformUpdateStagingRoot    = "/var/lib/routegate-agent/update-staging"
 	platformUpdateMetadataLimit  = 8 << 20
 	platformUpdateBundleLimit    = 512 << 20
