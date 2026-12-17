@@ -8,6 +8,32 @@
 
 **Status: NOT RELEASE-READY / NO-GO. No production deployments, schema writes or Agent credential removal.**
 
+## Release review on 17 December 2026
+
+This checkpoint supersedes earlier implementation inventories below. The
+historical entries describe the commits at which they were recorded.
+
+- The canonical migration is 000171_server_client_hostname. The runtime
+  grant inventory and restricted role checks now exist. See the
+  [runtime role review](rg140-schema170-runtime-role-review.md) for rollback
+  behavior and the remaining deployment checks.
+- For #545, backend/internal/app/app.go validates a separate exchange login
+  when ROUTEGATE_HELD_EXCHANGE_DATABASE_URL is set. The HTTP router mounts
+  both operator and Agent removal routes only with that exchange. Staging
+  alone records intent. Verify the separate Coordinator, Agent execution,
+  old session termination and unaffected user traffic before reporting
+  revocation. TestCredentialRemovalManagerAgentReality exercises this path
+  in isolation. A normal installation does not establish that it is enabled.
+- For #509 and #538, record the client, platform and refresh outcome for
+  both the affected and unchanged devices. Keep the historical 503 cause
+  unresolved until contemporaneous evidence is available.
+- For #715, the NL installation started at rc.3. Upgrades to rc.4 and rc.5
+  used the local updater. The [panel rehearsal](https://github.com/routegate/RouteGate/actions/runs/50000238685)
+  used a simulated release listing. Repeat against the final candidate and
+  verify a fresh external installation with real DNS, TLS and client traffic.
+  Keep publication and independent review pending.
+
+
 ## Rollback consolidation checkpoint — 2 December 2026
 
 The generated bootstrap and real Reality traffic checks passed in [CI 3169](https://github.com/routegate/RouteGate/actions/runs/46859928375) on `63a0247f`. That run also verified schema 170 → 155 and snapshot recovery. The November audit below records the earlier state.

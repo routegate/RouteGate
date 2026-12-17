@@ -148,9 +148,16 @@ its absence. Restore rejects missing declared-present files and links before
 restoring the database. Legacy backups without this entry remove a newer
 migrator, preventing executable/SQL version mixing on rollback.
 
-This delivers the executable only. It does not invoke privileged migration,
-activate LOGIN, change credentials or enable external mode. Existing database
-restore uses `--no-privileges`, so switching Manager to the restricted login
-before implementing verified ACL restoration would break rollback. That remains
-part of the credential-lifecycle release gate, not a reason to weaken startup
-checks. Current delivery validation and CI results are recorded in PR #812.
+Installing the executable alone does not switch Manager credentials or
+enable external migration. The runtime policy accepts canonical schemas 170
+and 171. Migration 171 adds the client_hostname column to public.servers
+without adding a table.
+
+During rollback, rg_update_restore_database in scripts/routegate-update-core.sh
+reads ROUTEGATE_DATABASE_MIGRATION_MODE from the backed-up manager.env.
+Legacy startup mode (including an absent setting) uses --no-owner and
+--no-privileges. External mode retains the recorded owners and grants.
+An unknown mode stops restoration. Both modes use a single transaction
+for pg_restore. The option checks in scripts/test-update-role.sh use a
+stand-in for pg_restore. Deployment acceptance also needs evidence that
+the restored roles can start Manager and retain the intended restrictions.
