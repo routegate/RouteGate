@@ -1,0 +1,71 @@
+name: RouteGate release source review
+on:
+  push:
+    branches: [temp/v020-prep-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 1055312317628c0b1aa59922951b558a2e9564ea
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26'
+          cache-dependency-path: |
+            agent/go.sum
+            backend/go.sum
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Check installer and release sources
+        run: |
+          set -euo pipefail
+          node scripts/check-documentation.mjs
+          bash scripts/test-agent-installer.sh
+          bash scripts/test-clean-vps-installer.sh
+          bash scripts/test-grafana-installer.sh
+          (cd backend && go test ./internal/servers -run TestBuildAgentBootstrapCommand -count=1)
+          (cd agent && go test ./internal/tasks -run '^TestPlatformUpdate' -count=1)
+      - name: Rehearse build without publishing or signing
+        run: |
+          set -euo pipefail
+          VERSION=v0.2.0 scripts/build-release-bundle.sh
+          python3 scripts/release_manifest.py verify --manifest dist/release-manifest.json --artifacts-dir dist
+          cd dist
+          sha256sum -c SHA256SUMS
+          sha256sum -c INSTALLER_SHA256SUMS
+          jq -e '.version=="v0.2.0" and .commit=="1055312317628c0b1aa59922951b558a2e9564ea" and .database.expectedMigration=="000171_server_client_hostname"' release-manifest.json
+          for arch in amd64 arm64; do
+            tar -tzf routegate-v0.2.0-linux-$arch.tar.gz > "$arch.list"
+            for name in bin/routegate-manager bin/routegate-agent tools/routegate-update-dispatch.py systemd/routegate-update-dispatch@.service frontend/index.html; do grep -Fxq "./$name" "$arch.list"; done
+          done
+  previous:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Audit the signed rehearsal archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/routegate/RouteGate/actions/artifacts/17091355425/zip > rehearsal.zip
+          echo 'cd8c4b4ea0ce81f7414bfe49ff7036f620003e9b07d374a4ac00b0cbdebd248b  rehearsal.zip' | sha256sum -c -
+          unzip -q rehearsal.zip -d dist
+          cd dist
+          ls -1
+          test "$(find . -type f | wc -l)" = 11
+          sha256sum -c SHA256SUMS
+          sha256sum -c INSTALLER_SHA256SUMS
+          for file in release-manifest.json routegate-*.tar.gz install*.sh; do
+            case "$file" in
+              *.json) name=release-manifest ;;
+              *.gz) name=release-bundles ;;
+              *.sh) name=installer-scripts ;;
+            esac
+            gh attestation verify "$file" --repo routegate/RouteGate --signer-workflow routegate/RouteGate/.github/workflows/release.yml --predicate-type https://slsa.dev/provenance/v1 --bundle "$name.attestation.json"
+          done
