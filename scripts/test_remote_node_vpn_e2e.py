@@ -1,5 +1,6 @@
 import base64
 import copy
+from email.message import Message
 import importlib.util
 import os
 from pathlib import Path
@@ -154,6 +155,32 @@ class VPNContinuationTests(unittest.TestCase):
         with patch.object(e2e, "run", return_value=b"wrong origin"):
             with self.assertRaises(RuntimeError):
                 e2e.traffic(12345)
+
+    def test_historical_proxy_exception_never_weakens_canonical_header_gate(self):
+        url = f"https://{e2e.HYBRID_DOMAIN}/sub/fixture"
+        for policies in (["no-referrer"], ["no-referrer", "strict-origin-when-cross-origin"],
+                         ["strict-origin-when-cross-origin"], ["no-referrer", "unsafe-url"]):
+            headers = Message()
+            for policy in policies:
+                headers["Referrer-Policy"] = policy
+            headers["Cache-Control"] = "no-store, max-age=0"
+            headers["X-RouteGate-Delivery-Format"] = "base64"
+            headers["X-RouteGate-Protocols"] = "vless"
+            response = unittest.mock.MagicMock()
+            response.code, response.headers = 200, headers
+            response.read.return_value = base64.b64encode(LINK.encode())
+            response.__enter__.return_value = response
+            with patch.object(e2e, "build_opener") as opener:
+                opener.return_value.open.return_value = response
+                for legacy in (False, True):
+                    with self.subTest(policies=policies, legacy=legacy):
+                        allowed = policies == ["no-referrer"] or (legacy and policies ==
+                            ["no-referrer", "strict-origin-when-cross-origin"])
+                        if allowed:
+                            e2e.check_subscription(url, "Hiddify", LINK, legacy_proxy=legacy)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, "referrer policy"):
+                                e2e.check_subscription(url, "Hiddify", LINK, legacy_proxy=legacy)
 
     def test_device_subscription_cannot_leave_the_fixture_origin(self):
         for url in ("https://example.test/sub/private-token",

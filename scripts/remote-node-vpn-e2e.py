@@ -378,7 +378,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def check_subscription(url, user_agent, link=None):
+def check_subscription(url, user_agent, link=None, legacy_proxy=False):
     parsed = urlsplit(url)
     require(parsed.scheme == "https" and parsed.netloc == HYBRID_DOMAIN
             and re.fullmatch(r"/sub/[A-Za-z0-9_-]+", parsed.path)
@@ -400,8 +400,15 @@ def check_subscription(url, user_agent, link=None):
     require(len(body) <= 16384, "Device subscription response exceeds test budget")
     expected = 503 if link is None else 200
     require(status == expected, f"Device subscription HTTP {status}; expected {expected}")
-    require(headers.get_all("Referrer-Policy") == ["no-referrer"],
-            "Device subscription referrer policy is missing or duplicated")
+    policies = headers.get_all("Referrer-Policy") or []
+    if legacy_proxy and sorted(policies) == ["no-referrer", "strict-origin-when-cross-origin"]:
+        # The pinned RC.2 nginx template adds a second, less restrictive
+        # header. Observe that exact historical defect without silently
+        # accepting it in the canonical post-update acceptance gate.
+        print("[hybrid-vpn-e2e] Observed historical duplicate referrer policy; strict post-update gate remains.", flush=True)
+    else:
+        require(policies == ["no-referrer"],
+                "Device subscription referrer policy is missing or duplicated")
     if link is None:
         require(b"vless://" not in body.lower(), "Unapplied subscription contains a VLESS profile")
         return
@@ -544,11 +551,11 @@ def rehearse_hybrid_rollback(updater, timeout, work):
     run(*psql, "DROP TABLE public.rg140_rollback_probe")
 
 
-def check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link):
+def check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link, legacy_proxy=False):
     require(service_state() == before_runtime and active_hash() == before_config,
             "Host update changed sing-box process state or active configuration")
     for client_name, url in subscriptions.items():
-        check_subscription(url, client_name, link)
+        check_subscription(url, client_name, link, legacy_proxy=legacy_proxy)
     traffic(origin_port)
 
 
@@ -615,7 +622,7 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
     if legacy_rc2:
         require(run("sha256sum", "/usr/local/sbin/routegate-update", *(str(file) for file in old_tools)) == old_hashes,
                 "Rollback did not restore the historical updater byte-for-byte")
-    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link, legacy_proxy=legacy_rc2)
     print("[hybrid-vpn-e2e] Rollback restored the database, platform files, services, subscriptions and VPN traffic.",
           flush=True)
 
@@ -627,13 +634,15 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
             and installed["manager"]["gitCommit"] == manifest["commit"]
             and installed["database"]["appliedSchemaVersion"] == manifest["database"]["expectedMigration"],
             "Hybrid upgrade did not install the expected build and schema")
-    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
     if legacy_rc2:
         for file in old_tools:
             require(file.read_bytes() == (trusted / file.name).read_bytes(),
                     "Installed updater does not match the independently trusted canonical toolchain")
         run("/usr/local/sbin/routegate-update", "verify", *release_args, timeout=timeout)
         print("[hybrid-vpn-e2e] Promoted installed verifier accepts the canonical signature.", flush=True)
+    # Strict post-upgrade headers are checked separately below, so we can
+    # first collect proof of schema, signature, rollback and payload continuity.
+    check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link, legacy_proxy=legacy_rc2)
     print(f"[hybrid-vpn-e2e] {baseline} upgraded to {target} with existing subscriptions and VPN traffic.",
           flush=True)
     print("[hybrid-vpn-e2e] The same VLESS connection carried traffic before and after rollback and update.",
@@ -711,7 +720,14 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
                            {"displayName": "Reality E2E", "serverId": server}, expected=201)
         account_base = "/api/v1/vpn-accounts/" + account["id"]
         api.call("POST", account_base + "/activate", {})
-        api.call("GET", account_base + "/client-connection", expected=409)
+        if legacy_rc2:
+            preview = api.call("GET", account_base + "/client-connection", expected=200)
+            require(isinstance(preview.get("vlessLink"), str) and preview["vlessLink"].startswith("vless://"),
+                    "Historical client preview did not match the RC.2 contract")
+            print("[remote-vpn-e2e] Historical RC.2 exposes an unapplied client preview (known defect).", flush=True)
+            del preview
+        else:
+            api.call("GET", account_base + "/client-connection", expected=409)
         subscriptions = {}
         if hybrid:
             for client, platform in (("Hiddify", "ios"), ("v2rayNG", "android")):
@@ -719,7 +735,8 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
                     "name": f"CI {client}", "clientType": client.lower(), "deviceType": platform,
                 }, expected=201)
                 subscriptions[client] = device["subscriptionUrl"]
-                check_subscription(subscriptions[client], client)
+                if not legacy_rc2:
+                    check_subscription(subscriptions[client], client)
             require(len(set(subscriptions.values())) == len(subscriptions),
                     "Hybrid devices received the same subscription bearer")
 
@@ -741,7 +758,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
         active_config = json.loads(Path("/etc/sing-box/config.json").read_text())
         verify_client_binding(config, active_config)
         for client_name, url in subscriptions.items():
-            check_subscription(url, client_name, link)
+            check_subscription(url, client_name, link, legacy_proxy=legacy_rc2)
         print("[remote-vpn-e2e] Served client matches applied UUID, flow, SNI, short ID, port and derived Reality public key.", flush=True)
         client = start_client(stack, work, config, "vpn-client")
         try:
@@ -752,27 +769,44 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
         before_hash, before_state = active_hash(), service_state()
         print("[remote-vpn-e2e] Real SOCKS -> VLESS/Reality -> origin traffic passed.", flush=True)
 
-        api.call("PATCH", base + "/protocol-settings", {"realityServerName": BAD_TARGET})
-        require(api.call("GET", account_base + "/client-connection")["vlessLink"] == link,
-                "Saving unapplied settings changed client material")
-        failure = render_apply("failed")
-        require(failure["resultPayload"].get("failedStage") == "validate",
-                "Bad Reality target did not fail before config replacement")
-        require("DNS" in failure.get("errorMessage", "") or "no such host" in failure.get("errorMessage", ""),
-                "Bad Reality target did not report DNS failure")
-        require(active_hash() == before_hash and service_state() == before_state,
-                "Rejected config changed the active config or restarted sing-box")
-        require(api.call("GET", account_base + "/client-connection")["vlessLink"] == link,
-                "Failed apply changed the served client material")
-        traffic(origin.server_port)
-        api.call("PATCH", base + "/protocol-settings", {"realityServerName": TARGET})
-        print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
+        def check_unapplied_settings():
+            api.call("PATCH", base + "/protocol-settings", {"realityServerName": BAD_TARGET})
+            require(api.call("GET", account_base + "/client-connection")["vlessLink"] == link,
+                    "Saving unapplied settings changed client material")
+            failure = render_apply("failed")
+            require(failure["resultPayload"].get("failedStage") == "validate",
+                    "Bad Reality target did not fail before config replacement")
+            require("DNS" in failure.get("errorMessage", "") or "no such host" in failure.get("errorMessage", ""),
+                    "Bad Reality target did not report DNS failure")
+            require(active_hash() == before_hash and service_state() == before_state,
+                    "Rejected config changed the active config or restarted sing-box")
+            require(api.call("GET", account_base + "/client-connection")["vlessLink"] == link,
+                    "Failed apply changed the served client material")
+            traffic(origin.server_port)
+            api.call("PATCH", base + "/protocol-settings", {"realityServerName": TARGET})
+            print("[remote-vpn-e2e] NXDOMAIN rejected at validate; config, process, client link and traffic preserved.", flush=True)
+
+        if not legacy_rc2:
+            check_unapplied_settings()
         if hybrid:
             if upgrade_dir is not None:
                 with ExitStack() as update_stack:
                     stream = start_reality_stream(update_stack, work, origin.server_port)
                     rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade,
                                            work, stream, legacy_rc2)
+            if legacy_rc2:
+                # The canonical build must now refuse an active but unapplied
+                # account. Never fetch its subscription or print credentials.
+                probe = api.call("POST", "/api/v1/vpn-accounts",
+                                 {"displayName": "Unapplied upgrade probe", "serverId": server}, expected=201)
+                probe_base = "/api/v1/vpn-accounts/" + probe["id"]
+                api.call("POST", probe_base + "/activate", {})
+                api.call("GET", probe_base + "/client-connection", expected=409)
+                print("[hybrid-vpn-e2e] Canonical Manager rejects unapplied client material.", flush=True)
+                # Suspend the disposable probe before checking the existing
+                # connection/configuration again.
+                api.call("POST", probe_base + "/suspend", {})
+                check_unapplied_settings()
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             run("systemctl", "restart", "sing-box")

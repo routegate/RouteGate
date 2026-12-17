@@ -78,7 +78,23 @@ historical verifier to reject a candidate accepted by independently staged,
 root-owned canonical tools, then uses those tools to invoke the same
 verified transaction, exercises rollback, checks exact old updater recovery,
 and verifies the installed canonical updater after successful retry.
-This has not yet been executed on the hosted runner. Publication remains
+[Manual run 37](https://github.com/routegate/RouteGate/actions/runs/50165016580)
+built and signed the candidate and passed the ci-test signed Hybrid path.
+RC.2 archive installation, interrupted-install recovery, administrator setup,
+authenticated heartbeat and sing-box installation passed. The RC.2 path
+stopped before applying VPN configuration: its historical client API returns
+HTTP 200 before the configuration is applied, while the canonical contract
+requires 409. This is a historical defect, not permission to weaken canonical
+delivery. The revised isolated fixture observes the RC.2 response without
+printing credentials, creates usable subscriptions after apply, and exercises
+canonical unapplied-client refusal and invalid-target preservation after
+migration. The pinned RC.2 nginx template also adds a duplicate Referrer-Policy
+to subscription responses; the updater preserves existing nginx rather than
+blindly replacing custom TLS configuration. The fixture accepts only the
+specific old header pair when measuring historical payload continuity,
+then requires the canonical single no-referrer header after upgrade. Any
+remaining proxy difference is a distinct release blocker, not a passed gate.
+The signed historical update and rollback remain unproven. Publication remains
 tag-push-only; a manual rehearsal must not create or move a release or tag.
 
 No release, tag rewrite, main change, host deployment or fork deletion is
