@@ -203,3 +203,46 @@ for (const background of [false, true]) {
     } finally { await page.close(); }
   });
 }
+
+test('502 after apply reconciles only the exact target and never retries installation', async () => {
+  const { page, state } = await fixture(200);
+  const target = { verifiedVersion: 'v0.2.0', verifiedCommit: 'a'.repeat(40), expectedMigration: '000171_server_client_hostname' };
+  state.updateResult = { availability: 'update_available', candidateVersion: target.verifiedVersion };
+  let applies = 0, reads = 0;
+  try {
+    await page.route('**/api/v1/system/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/stage')) {
+        return route.fulfill({ json: { job: { id: 'stage', status: 'succeeded', resultPayload: target } } });
+      }
+      if (path.endsWith('/apply')) {
+        applies++;
+        return route.fulfill({ status: 502, body: 'Bad Gateway' });
+      }
+      if (!applies || !path.endsWith('/version')) return route.fallback();
+      reads++;
+      if (reads === 1) return route.fulfill({ status: 502 });
+      return route.fulfill({ json: {
+        manager: {
+          version: reads === 2 ? 'v0.2.0-rc.4' : target.verifiedVersion,
+          gitCommit: reads === 3 ? 'b'.repeat(40) : target.verifiedCommit,
+          buildDate: '',
+        },
+        database: { expectedSchemaVersion: 171, appliedSchemaVersion: reads === 4 ? '000170_old' : target.expectedMigration },
+        webUi: { version: target.verifiedVersion },
+        agentCompatibility: { protocolVersion: 1, minimumProtocolVersion: 1, recommendedAgentVersion: target.verifiedVersion },
+        update: { status: 'manual', channel: 'stable', automaticUpdatesSupported: false },
+      } });
+    });
+    await page.goto(origin + '/settings');
+    for (const name of ['Check for updates', 'Verify and prepare', 'Install verified update', 'Confirm and install']) {
+      await page.getByRole('button', { name, exact: true }).click();
+    }
+    await page.getByText('Manager is running the verified version: v0.2.0', { exact: true }).waitFor();
+    assert.equal(reads, 5);
+    assert.equal(applies, 1);
+    assert.equal(await page.getByRole('button', { name: 'Reload page', exact: true }).count(), 1);
+  } finally {
+    await page.close();
+  }
+});
