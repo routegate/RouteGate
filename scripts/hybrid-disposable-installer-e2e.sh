@@ -11,8 +11,9 @@ die() { log "ERROR: $*" >&2; exit 1; }
    ${RUNNER_TEMP:-} == /home/runner/work/_temp && $EUID != 0 &&
    $(lsb_release -rs) == 24.04 && $(dpkg --print-architecture) == amd64 ]] ||
   die "A dedicated Ubuntu 24.04 amd64 GitHub-hosted runner is required."
-[[ $# == 1 || ( $# == 2 && ${2:-} == --signed-upgrade ) ]] ||
-  die "Usage: ${0##*/} DIST [--signed-upgrade]"
+[[ $# == 1 || ( $# == 2 && ${2:-} == --signed-upgrade ) ||
+   ( $# == 3 && ${2:-} == --signed-upgrade && ${3:-} == --legacy-rc2 ) ]] ||
+  die "Usage: ${0##*/} DIST [--signed-upgrade [--legacy-rc2]]"
 upgrade_options=("${@:2}")
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -22,6 +23,8 @@ trap 'sudo -n rm -rf -- "$work"' EXIT
 domain=routegate-hybrid-ci.invalid
 email=routegate-ci@example.invalid
 version=ci-test
+legacy_commit=36a2b726574f2981b38e828119faa514182f9069
+if [[ ${3:-} == --legacy-rc2 ]]; then version=v0.2.0-rc.2; fi
 bundle_name="routegate-${version}-linux-amd64.tar.gz"
 state=/etc/routegate/install-state.env
 secrets=/var/lib/routegate-installer/secrets.env
@@ -30,11 +33,23 @@ agent_config=/etc/routegate/agent.yaml
 services=(postgresql nginx routegate-manager routegate-agent certbot.timer)
 
 log "Verifying the candidate from this workflow run."
-python3 "$root/scripts/release_manifest.py" verify \
-  --manifest "$dist/release-manifest.json" --artifacts-dir "$dist"
-jq -e --arg commit "$(git -C "$root" rev-parse HEAD)" --arg version "$version" \
-  '.commit == $commit and .version == $version' "$dist/release-manifest.json" >/dev/null
-(cd "$dist" && sha256sum --status -c SHA256SUMS && sha256sum --status -c INSTALLER_SHA256SUMS)
+if [[ "$version" == v0.2.0-rc.2 ]]; then
+  test "$(git -C "$root" rev-parse 'v0.2.0-rc.2^{commit}')" = "$legacy_commit"
+  git -C "$root" show "$legacy_commit:install.sh" | cmp - "$dist/install.sh"
+  (cd "$dist" && printf '%s  %s\n' aaa97261e26d26a8bef8fd666774504e565395f4a5c0deaf2f2573203c23d176 "$bundle_name" | sha256sum -c -)
+  git -C "$root" show "$legacy_commit:scripts/release_manifest.py" >"$work/historical-manifest.py"
+  python3 "$work/historical-manifest.py" verify-target \
+    --manifest "$dist/release-manifest.json" --artifacts-dir "$dist" --os linux --arch amd64 >/dev/null
+  jq -e --arg commit "$legacy_commit" --arg version "$version" \
+    '.commit == $commit and .version == $version and .database.expectedMigration == "000155_config_apply_trigger_invariant_repair"' \
+    "$dist/release-manifest.json" >/dev/null
+else
+  python3 "$root/scripts/release_manifest.py" verify \
+    --manifest "$dist/release-manifest.json" --artifacts-dir "$dist"
+  jq -e --arg commit "$(git -C "$root" rev-parse HEAD)" --arg version "$version" \
+    '.commit == $commit and .version == $version' "$dist/release-manifest.json" >/dev/null
+  (cd "$dist" && sha256sum --status -c SHA256SUMS && sha256sum --status -c INSTALLER_SHA256SUMS)
+fi
 bundle_sha=$(sha256sum "$dist/$bundle_name" | awk '{print $1}')
 upgrade_dist="$dist/update-rehearsal"
 upgrade_version=v0.2.0
@@ -121,7 +136,7 @@ install -m 0600 "$tls/server.key" "/etc/letsencrypt/live/$domain/privkey.pem"
 
 # Adapt the installed RouteGate virtual host the same way as the previous
 # clean-host rehearsal. Keep the packaged Hysteria2 HTTP challenge block.
-python3 - "$domain" <<'PY'
+python3 - "$domain" "${ROUTEGATE_HYBRID_BASELINE:-}" <<'PY'
 from pathlib import Path
 import sys
 
@@ -129,7 +144,8 @@ domain = sys.argv[1]
 config = Path('/etc/nginx/sites-available/routegate')
 source = config.read_text()
 marker = '\n# Hybrid Hysteria2'
-http, remainder = source.split(marker)
+http, separator, remainder = source.partition(marker)
+assert separator or sys.argv[2] == "v0.2.0-rc.2"
 server_name = f'server_name {domain};'
 assert http.count('server {') == 1 and http.count(server_name) == 1
 assert http.count('listen 80;') == http.count('listen [::]:80;') == 1
@@ -139,7 +155,7 @@ tls = tls.replace(
     f'{server_name}\n    ssl_certificate /etc/letsencrypt/live/{domain}/fullchain.pem;'
     f'\n    ssl_certificate_key /etc/letsencrypt/live/{domain}/privkey.pem;',
 )
-config.write_text(http + '\n' + tls + marker + remainder)
+config.write_text(http + '\n' + tls + separator + remainder)
 PY
 nginx -t
 systemctl reload nginx
@@ -150,7 +166,7 @@ run_installer() (
   local bundle=$1 checksum=$2 output=$3
   exec >"$output" 2>&1 || exit 1
   sudo -n env "PATH=$work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    "ROUTEGATE_HYBRID_FIXTURE=$work" "NO_PROXY=$NO_PROXY" "no_proxy=$no_proxy" \
+    "ROUTEGATE_HYBRID_FIXTURE=$work" "ROUTEGATE_HYBRID_BASELINE=$version" "NO_PROXY=$NO_PROXY" "no_proxy=$no_proxy" \
     bash "$dist/install.sh" --domain "$domain" --email "$email" --admin-email "$email" \
     --server-name "$domain" --version "$version" --bundle-file "$bundle" \
     --checksum-file "$checksum" --without-prometheus --yes
@@ -161,23 +177,27 @@ show_failed_stage() {
   sed -nE 's/.*(Installation stopped at stage |ERROR at stage )([a-z_]+)[,:].*/[hybrid-install] Installer failed at stage \2/p' "$1"
 }
 
-log "Checking rejection of a bad checksum before APT or service changes."
-package_sha=$(sha256sum /var/lib/dpkg/status)
-printf '%064d  %s\n' 0 "$bundle_name" >"$work/wrong-checksum"
-if run_installer "$dist/$bundle_name" "$work/wrong-checksum" "$work/rejected-checksum"; then
-  die "Installer accepted an invalid checksum."
-fi
-grep -Fq 'ERROR at stage bundle: Release bundle checksum verification failed.' "$work/rejected-checksum" ||
-  { show_failed_stage "$work/rejected-checksum"; die "Checksum preflight failed at an unexpected stage."; }
-[[ $(sha256sum /var/lib/dpkg/status) == "$package_sha" ]] || die "Packages changed before archive validation."
-if sudo -n test -e "$state" || sudo -n test -e "$secrets"; then
-  die "Invalid archive created installation state."
-fi
-for service in "${services[@]}"; do
-  if systemctl is-active --quiet "$service"; then
-    die "$service became active before archive validation."
+if [[ "$version" == ci-test ]]; then
+  log "Checking rejection of a bad checksum before APT or service changes."
+  package_sha=$(sha256sum /var/lib/dpkg/status)
+  printf '%064d  %s\n' 0 "$bundle_name" >"$work/wrong-checksum"
+  if run_installer "$dist/$bundle_name" "$work/wrong-checksum" "$work/rejected-checksum"; then
+    die "Installer accepted an invalid checksum."
   fi
-done
+  grep -Fq 'ERROR at stage bundle: Release bundle checksum verification failed.' "$work/rejected-checksum" ||
+    { show_failed_stage "$work/rejected-checksum"; die "Checksum preflight failed at an unexpected stage."; }
+  [[ $(sha256sum /var/lib/dpkg/status) == "$package_sha" ]] || die "Packages changed before archive validation."
+  if sudo -n test -e "$state" || sudo -n test -e "$secrets"; then
+    die "Invalid archive created installation state."
+  fi
+  for service in "${services[@]}"; do
+    if systemctl is-active --quiet "$service"; then
+      die "$service became active before archive validation."
+    fi
+  done
+else
+  log "Historical installer did not guarantee rejection before APT; the archive was independently pinned and verified above."
+fi
 
 log "Injecting a one-time certificate failure after Manager starts."
 touch "$work/fail-acme-once"
@@ -189,7 +209,7 @@ grep -Fq 'Installation stopped at stage nginx_tls' "$work/rejected-acme" ||
 [[ ! -e "$work/fail-acme-once" ]] || die "Test certificate provider did not run."
 sudo -n grep -Fxq 'STATUS=installing' "$state"
 sudo -n grep -Fxq "VERSION=$version" "$state"
-sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"
+if [[ "$version" == ci-test ]]; then sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"; fi
 [[ $(sudo -n stat -c '%u:%a' "$secrets") == 0:600 ]] || die "Installer secrets are not root-only."
 for service in postgresql routegate-manager nginx; do
   systemctl is-active --quiet "$service" || die "$service did not start before certificate issuance."
@@ -202,7 +222,7 @@ if ! run_installer "$dist/$bundle_name" "$dist/SHA256SUMS" "$work/install"; then
   die "Resume failed."
 fi
 sudo -n grep -Fxq 'STATUS=complete' "$state"
-sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"
+if [[ "$version" == ci-test ]]; then sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"; fi
 sudo -n test -x /usr/local/sbin/routegate-update
 [[ $(sudo -n stat -c '%u:%a' "$credentials") == 0:600 ]] || die "First-access recovery file is not root-only."
 [[ $(sudo -n sed -n 's/^Bootstrap password: //p' "$credentials" | sha256sum) == "$bootstrap_sha" ]] ||
@@ -224,7 +244,11 @@ api_post() {
 log "Completing administrator setup through the installed HTTPS site."
 https /api/admin/health >/dev/null
 https /setup >"$work/setup.html"
-grep -Fq 'data-theme="dark"' "$work/setup.html" || die "Installed workspace is missing its dark theme."
+if [[ "$version" == ci-test ]]; then
+  grep -Fq 'data-theme="dark"' "$work/setup.html" || die "Installed workspace is missing its dark theme."
+else
+  grep -Fq '<div id="root"></div>' "$work/setup.html" || die "Historical setup page is missing its application root."
+fi
 setup_url=$(sudo -n sed -n 's/^Setup URL: //p' "$credentials")
 [[ "$setup_url" == "https://$domain/setup#token="* ]] || die "Invalid setup URL in the recovery file."
 setup_token=${setup_url#*#token=}
@@ -284,6 +308,22 @@ grep -Fq 'RouteGate is already installed and healthy.' "$work/idempotent"
 [[ $(sudo -n sha256sum "$state" "$agent_config" "$credentials") == "$state_before" ]] ||
   die "Re-running the completed installer changed state or credentials."
 log "PASS: clean Hybrid installation, resume, HTTPS setup, service restart and persistent Agent heartbeat."
+
+if [[ "$version" == v0.2.0-rc.2 ]]; then
+  # The independent administrator context comes from the exact trusted workflow
+  # checkout, not from the unverified candidate archive or installed old tools.
+  trusted=/usr/local/lib/routegate/ci-admin-toolchain
+  sudo -n test ! -e "$trusted"
+  sudo -n install -d -o root -g root -m 0755 "$trusted"
+  (
+    # shellcheck source=scripts/routegate-update-core.sh
+    source "$root/scripts/routegate-update-core.sh"
+    while IFS= read -r file; do
+      git -C "$root" show "$legacy_commit:scripts/$file" | sudo -n cmp - "/usr/local/lib/routegate/update/$file"
+      sudo -n install -o root -g root -m 0755 "$root/scripts/$file" "$trusted/$file"
+    done < <(rg_update_toolchain_files)
+  )
+fi
 
 log "Checking subscriptions and real VLESS traffic on the installed Hybrid."
 server_id=$(sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config")

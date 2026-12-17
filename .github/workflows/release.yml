@@ -256,11 +256,15 @@ jobs:
           fi
 
   hybrid-signed-update:
-    name: Signed Hybrid update and VPN continuity
+    name: Signed Hybrid update and VPN continuity (${{ matrix.baseline }})
     if: github.event_name == 'workflow_dispatch' && needs.bundles.outputs.version == 'v0.2.0'
     needs: bundles
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: [ci-test, v0.2.0-rc.2]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -268,15 +272,35 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Download the ci-test baseline from this run
+        if: matrix.baseline == 'ci-test'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: routegate-hybrid-update-baseline
           path: ${{ runner.temp }}/routegate-hybrid-dist
+      - name: Fetch the independently pinned historical RC.2 baseline
+        if: matrix.baseline == 'v0.2.0-rc.2'
+        run: |
+          dist="$RUNNER_TEMP/routegate-hybrid-dist"
+          mkdir -p "$dist"
+          commit=36a2b726574f2981b38e828119faa514182f9069
+          test "$(git rev-parse 'v0.2.0-rc.2^{commit}')" = "$commit"
+          git show "$commit:install.sh" >"$dist/install.sh"
+          bundle=routegate-v0.2.0-rc.2-linux-amd64.tar.gz
+          base=https://github.com/routegate/RouteGate/releases/download/v0.2.0-rc.2
+          for name in "$bundle" release-manifest.json SHA256SUMS; do
+            curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output "$dist/$name" "$base/$name"
+          done
       - name: Download the signed candidate from this run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: routegate-v0.2.0-bundles
           path: ${{ runner.temp }}/routegate-hybrid-dist/update-rehearsal
-      - name: Install ci-test and apply the signed candidate through the installed updater
-        run: scripts/hybrid-disposable-installer-e2e.sh "$RUNNER_TEMP/routegate-hybrid-dist" --signed-upgrade
+      - name: Install the pinned baseline and apply the signed candidate
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          args=(--signed-upgrade)
+          if [[ "$BASELINE" == v0.2.0-rc.2 ]]; then args+=(--legacy-rc2); fi
+          scripts/hybrid-disposable-installer-e2e.sh "$RUNNER_TEMP/routegate-hybrid-dist" "${args[@]}"

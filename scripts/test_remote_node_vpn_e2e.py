@@ -65,6 +65,28 @@ class VPNContinuationTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     e2e.isolated("http://127.0.0.1:18080")
 
+    def test_legacy_rehearsal_requires_signed_hybrid(self):
+        with patch.dict(os.environ, ENV, clear=True), patch.object(e2e.os, "geteuid", return_value=0):
+            with self.assertRaisesRegex(RuntimeError, "Legacy RC.2 requires the signed Hybrid rehearsal"):
+                e2e.exercise(Path("/unused"), "http://127.0.0.1:8080", hybrid=True, legacy_rc2=True)
+
+    def test_legacy_verifier_acceptance_stops_before_transaction(self):
+        manifest = b'{"version":"v0.2.0","commit":"candidate"}'
+        original = {"manager": {"version": "v0.2.0-rc.2",
+                                "gitCommit": "36a2b726574f2981b38e828119faa514182f9069"},
+                    "database": {"appliedSchemaVersion": "000155_config_apply_trigger_invariant_repair"}}
+        api = unittest.mock.Mock()
+        api.call.return_value = original
+        with patch.object(Path, "read_text", return_value=manifest.decode()), \
+                patch.object(Path, "iterdir", return_value=iter([Path("routegate-update-verified.sh")])), \
+                patch.object(e2e, "service_state"), patch.object(e2e, "active_hash"), \
+                patch.object(e2e, "run", return_value=b"fixture"), \
+                patch.object(e2e.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")), \
+                patch.object(e2e, "rehearse_hybrid_rollback") as rollback:
+            with self.assertRaisesRegex(RuntimeError, "Legacy verifier did not reject"):
+                e2e.rehearse_hybrid_update(api, Path("/unused"), 1, {}, "", True, Path("/unused"), (), True)
+            rollback.assert_not_called()
+
     def test_external_or_ambiguous_manager_is_rejected(self):
         with patch.dict(os.environ, ENV, clear=True):
             for url in ("https://routegate.org", "http://192.0.2.1:18080",

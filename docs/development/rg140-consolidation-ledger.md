@@ -63,6 +63,24 @@ must not be treated as an approved upgrade source. Historical GitHub release
 descriptions also retain former-owner URLs outside the tracked documentation.
 No historical release metadata or assets have been changed.
 
+All three checks at `de3f98f` completed successfully:
+[documentation](https://github.com/routegate/RouteGate/actions/runs/50147811812),
+[CI](https://github.com/routegate/RouteGate/actions/runs/50147811802) and
+[Workspace](https://github.com/routegate/RouteGate/actions/runs/50147811804).
+The existing manual release workflow now has a second disposable Hybrid
+baseline for the actual published RC.2 amd64 archive (pinned SHA-256 and
+tag commit, validated by the historical manifest contract). The old installer
+does not guarantee pre-APT checksum rejection or record the archive digest
+in its state file; the current installer still tests both invariants. The
+historical baseline lacks the new migrator binary and is not judged against
+the new manifest's required entries. The signed rehearsal requires the
+historical verifier to reject a candidate accepted by independently staged,
+root-owned canonical tools, then uses those tools to invoke the same
+verified transaction, exercises rollback, checks exact old updater recovery,
+and verifies the installed canonical updater after successful retry.
+This has not yet been executed on the hosted runner. Publication remains
+tag-push-only; a manual rehearsal must not create or move a release or tag.
+
 No release, tag rewrite, main change, host deployment or fork deletion is
 authorized by this checkpoint. The isolated legacy installation-to-canonical
 attestation migration remains a gate.

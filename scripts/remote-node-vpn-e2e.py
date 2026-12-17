@@ -552,24 +552,49 @@ def check_hybrid_continuity(before_runtime, before_config, origin_port, subscrip
     traffic(origin_port)
 
 
-def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade, work, stream):
+def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade, work, stream,
+                            legacy_rc2=False):
     original = api.call("GET", "/api/v1/system/version")
-    require(original["manager"]["version"] == "ci-test", "Hybrid upgrade did not start from ci-test")
+    baseline = "v0.2.0-rc.2" if legacy_rc2 else "ci-test"
+    require(original["manager"]["version"] == baseline, "Hybrid upgrade started from an unexpected version")
+    if legacy_rc2:
+        require(original["manager"]["gitCommit"] == "36a2b726574f2981b38e828119faa514182f9069"
+                and original["database"]["appliedSchemaVersion"] == "000155_config_apply_trigger_invariant_repair",
+                "Legacy baseline did not report the pinned commit and schema")
     manifest = json.loads((upgrade_dir / "release-manifest.json").read_text())
-    require(manifest["version"] == "v0.2.0" and manifest["commit"] == original["manager"]["gitCommit"],
+    require(manifest["version"] == "v0.2.0"
+            and (legacy_rc2 or manifest["commit"] == original["manager"]["gitCommit"]),
             "Hybrid upgrade target differs from the workflow build")
     bundle = upgrade_dir / "routegate-v0.2.0-linux-amd64.tar.gz"
     before_runtime, before_config = service_state(), active_hash()
     if signed_upgrade:
         target = "the signed candidate"
         timeout = 300
-        updater = ("/usr/local/sbin/routegate-update", "apply",
-                   "--manifest", str(upgrade_dir / "release-manifest.json"),
+        release_args = ("--manifest", str(upgrade_dir / "release-manifest.json"),
                    "--manifest-attestation", str(upgrade_dir / "release-manifest.attestation.json"),
                    "--checksums", str(upgrade_dir / "SHA256SUMS"),
                    "--bundle", str(bundle),
-                   "--bundle-attestation", str(upgrade_dir / "release-bundles.attestation.json"),
-                   "--role", "hybrid")
+                   "--bundle-attestation", str(upgrade_dir / "release-bundles.attestation.json"))
+        entrypoint = "/usr/local/sbin/routegate-update"
+        if legacy_rc2:
+            trusted = Path("/usr/local/lib/routegate/ci-admin-toolchain")
+            installed_tools = Path("/usr/local/lib/routegate/update")
+            old_tools = sorted(installed_tools / file.name for file in trusted.iterdir())
+            old_hashes = run("sha256sum", entrypoint, *(str(file) for file in old_tools))
+            admin = str(trusted / "routegate-update-verified.sh")
+            # Verify with independently trusted sources before asking the old policy.
+            # This distinguishes a signer-policy rejection from invalid candidate data.
+            run(admin, "verify", *release_args, timeout=timeout)
+            rejected = subprocess.run((entrypoint, "verify", *release_args), capture_output=True,
+                                      timeout=timeout, check=False)
+            require(rejected.returncode != 0 and
+                    b"release manifest provenance verification failed" in rejected.stderr,
+                    "Legacy verifier did not reject the canonical manifest at provenance verification")
+            require(run("sha256sum", entrypoint, *(str(file) for file in old_tools)) == old_hashes,
+                    "Legacy verification changed the installed updater")
+            print("[hybrid-vpn-e2e] Old signer refused the valid canonical candidate.", flush=True)
+            entrypoint = admin
+        updater = (entrypoint, "apply", *release_args, "--role", "hybrid")
     else:
         # The installer harness verifies the runner's unsigned fixture.
         target = "the versioned fixture"
@@ -587,6 +612,9 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
     require(restored["manager"] == original["manager"]
             and restored["database"]["appliedSchemaVersion"] == original["database"]["appliedSchemaVersion"],
             "Rollback did not restore the original Manager version and database schema")
+    if legacy_rc2:
+        require(run("sha256sum", "/usr/local/sbin/routegate-update", *(str(file) for file in old_tools)) == old_hashes,
+                "Rollback did not restore the historical updater byte-for-byte")
     check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
     print("[hybrid-vpn-e2e] Rollback restored the database, platform files, services, subscriptions and VPN traffic.",
           flush=True)
@@ -600,17 +628,24 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
             and installed["database"]["appliedSchemaVersion"] == manifest["database"]["expectedMigration"],
             "Hybrid upgrade did not install the expected build and schema")
     check_hybrid_continuity(before_runtime, before_config, origin_port, subscriptions, link)
-    print(f"[hybrid-vpn-e2e] ci-test upgraded to {target} with existing subscriptions and VPN traffic.",
+    if legacy_rc2:
+        for file in old_tools:
+            require(file.read_bytes() == (trusted / file.name).read_bytes(),
+                    "Installed updater does not match the independently trusted canonical toolchain")
+        run("/usr/local/sbin/routegate-update", "verify", *release_args, timeout=timeout)
+        print("[hybrid-vpn-e2e] Promoted installed verifier accepts the canonical signature.", flush=True)
+    print(f"[hybrid-vpn-e2e] {baseline} upgraded to {target} with existing subscriptions and VPN traffic.",
           flush=True)
     print("[hybrid-vpn-e2e] The same VLESS connection carried traffic before and after rollback and update.",
           flush=True)
 
 
-def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False):
+def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False, legacy_rc2=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
     require(upgrade_dir is None or hybrid, "The upgrade rehearsal requires the isolated Hybrid")
     require(not signed_upgrade or upgrade_dir is not None, "The signed upgrade requires a candidate directory")
+    require(not legacy_rc2 or (signed_upgrade and hybrid), "Legacy RC.2 requires the signed Hybrid rehearsal")
     os.umask(0o077)
     if hybrid:
         require(work.parent == Path("/home/runner/work/_temp")
@@ -737,7 +772,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
                 with ExitStack() as update_stack:
                     stream = start_reality_stream(update_stack, work, origin.server_port)
                     rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade,
-                                           work, stream)
+                                           work, stream, legacy_rc2)
             for client_name, url in subscriptions.items():
                 check_subscription(url, client_name, link)
             run("systemctl", "restart", "sing-box")
@@ -771,9 +806,10 @@ if __name__ == "__main__":
     parser.add_argument("--hybrid", action="store_true")
     parser.add_argument("--upgrade-dir", type=Path)
     parser.add_argument("--signed-upgrade", action="store_true")
+    parser.add_argument("--legacy-rc2", action="store_true")
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir, args.signed_upgrade)
+        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir, args.signed_upgrade, args.legacy_rc2)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)
