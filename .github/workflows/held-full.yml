@@ -1,0 +1,114 @@
+name: Installed Hybrid revocation acceptance
+on:
+  push:
+    branches: [temp/rg140-held-full-a]
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  fresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 233607ee129dfa938fcf95a19fddee4aa19f514a
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '17123666493'
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: 50067611055
+          path: dist
+      - name: Verify origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verify() {
+            gh attestation verify "dist/$1" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --predicate-type https://slsa.dev/provenance/v1 --bundle "dist/$2.attestation.json"
+          }
+          verify install.sh installer-scripts
+          verify release-manifest.json release-manifest
+          verify routegate-v0.2.0-linux-amd64.tar.gz release-bundles
+      - name: Fresh install, resume, client traffic and endpoint change
+        run: |
+          f=scripts/hybrid-disposable-installer-e2e.sh
+          sed -i 's/^version=ci-test$/version=v0.2.0/;39,45d;294s/ .$//;295d' "$f"
+          bash -n "$f"
+          sudo install -m 0600 /dev/null /root/held-test.sh
+          sudo tee /root/held-test.sh >/dev/null <<'EOS'
+          set -euo pipefail
+          umask 077
+          cd /opt/routegate-manager
+          m=/usr/local/bin/routegate-migrate
+          cfg=/etc/routegate/manager.env
+          url=https://routegate-hybrid-ci.invalid
+          export NO_PROXY=routegate-hybrid-ci.invalid
+          probe() {
+            curl -sS -o /dev/null --max-time 5 -w '%{http_code}' -X POST "$url/api/v1/credential-revocations"
+          }
+          restart() {
+            systemctl restart routegate-manager
+            for i in {1..30}; do
+              if curl -fs "$url/api/admin/health" >/dev/null; then return; fi
+              sleep 1
+            done
+            return 1
+          }
+          test "$(probe)" = 404
+          (
+            set -a
+            source "$cfg"
+            source /etc/routegate/migrator.env
+            "$m" --install-held-dispatch-schema
+          )
+          echo "Protected schema installed"
+          pw=$(openssl rand -hex 32)
+          for kind in exchange coordinator; do
+            secret=$pw
+            if [[ $kind == coordinator ]]; then secret=$(openssl rand -hex 32); fi
+            printf '%s\n' "$secret" | runuser -u postgres -- env -i PATH=/usr/bin:/bin \
+              'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
+              "$m" "--create-held-$kind-role" "routegate_held_$kind" "--held-$kind-manager-role" routegate_runtime
+          done
+          echo "Separate logins provisioned"
+          test "$(runuser -u postgres -- psql -XAtd routegate -c "select has_schema_privilege('routegate_runtime','routegate_dispatch','usage')")" = f
+          cp "$cfg" /root/pre-exchange.env
+          printf 'ROUTEGATE_HELD_EXCHANGE_DATABASE_URL="postgres://routegate_held_exchange:%s@127.0.0.1:5432/routegate?sslmode=disable"\n' "$pw" >> "$cfg"
+          printf '%s' "$secret" >/root/coord
+          unset pw secret
+          restart
+          code=$(probe)
+          echo "Operator endpoint without authentication: $code"
+          test "$code" = 401
+          curl -fsS "$url/api/admin/health" >/dev/null
+          agent=/etc/routegate/agent.yaml
+          ! grep -Eq '^experimental_(credential_removal|runtime_mutation_fencing):' "$agent" || exit 1
+          printf '\nexperimental_runtime_mutation_fencing: true\nexperimental_credential_removal: true\n' >> "$agent"
+          systemctl restart routegate-agent
+          for i in {1..45}; do
+            if grep -Eq '"POST /api/v1/agent/credential-removals/claim HTTP/[^"]+" 200 ' /var/log/nginx/access.log; then break; fi
+            sleep 1
+          done
+          test "$(runuser -u postgres -- psql -XAtd routegate -c "select count(*) from agents where capabilities @> '{\"credentialRemovalV1\":true,\"runtimeMutationFencingV1\":true}'::jsonb")" = 1
+          echo "Manager recorded both Agent capabilities"
+          grep -Eq '"POST /api/v1/agent/credential-removals/claim HTTP/[^"]+" 200 ' /var/log/nginx/access.log
+          echo "Authenticated Agent claim via HTTPS succeeded"
+          systemctl is-active --quiet sing-box
+          EOS
+          python3 - <<'PY'
+          from pathlib import Path
+          from textwrap import indent
+          f=Path('scripts/remote-node-vpn-e2e.py')
+          s=f.read_text()
+          s=s[:s.index('        api.call("PATCH", base + "/protocol-settings", {"realityServerName": BAD_TARGET}')]+s[s.index('\nif __name__ =='):]
+          s=s.replace('        render_apply("succeeded")','''        other=api.call("POST","/api/v1/vpn-accounts",dict(displayName="Remaining",serverId=server),expected=201)
+                  api.call("POST","/api/v1/vpn-accounts/"+other["id"]+"/activate",{})
+                  render_apply("succeeded")''')
+          s=s.replace('\nif __name__ ==',indent("import uuid, datetime\nsubprocess.run([\"bash\",\"/root/held-test.sh\"],check=True)\napi=API(\"https://routegate-hybrid-ci.invalid\",api.token)\ndef note(s): print(\"[held] \"+s,flush=True)\ndef key(name):\n    path=str(work/name)\n    subprocess.run([\"openssl\",\"genpkey\",\"-algorithm\",\"ED25519\",\"-out\",path],check=True)\n    return path,subprocess.check_output([\"openssl\",\"pkey\",\"-in\",path,\"-pubout\",\"-outform\",\"DER\"])[-32:].hex()\ndk,dp=key(\"approval.pem\")\nvk,vp=key(\"verify.pem\")\naud=str(uuid.uuid4())\nmgr=\"/usr/local/bin/routegate-manager\"\nenv={\"ROUTEGATE_HELD_COORDINATOR_\"+k:v for k,v in dict(AUDIENCE=aud,DISPATCH_PUBLIC_KEY=dp,VERIFIER_PUBLIC_KEY=vp,DATABASE_URL=\"postgres://routegate_held_coordinator:\"+Path(\"/root/coord\").read_text().strip()+\"@127.0.0.1:5432/routegate?sslmode=disable\").items()}\ndef coord(*args,data=b\"\"):\n    return subprocess.run([mgr,\"held-coordinator\",*args],env=env,input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE)\notherlink=api.call(\"GET\",\"/api/v1/vpn-accounts/\"+other[\"id\"]+\"/client-connection\")[\"vlessLink\"]\notherconfig=client_config(otherlink)\nverify_client_binding(otherconfig,active_config)\nrequire(otherconfig[\"outbounds\"][0][\"uuid\"]!=config[\"outbounds\"][0][\"uuid\"],\"duplicate user\")\np=\"/api/v1/credential-revocations\"\nstatus=p+\"/accounts/\"+account[\"id\"]+\"/status\"\nb=api.call(\"GET\",status)\nrequire(b[\"state\"]==\"ready\",\"baseline unavailable\")\nnote(\"preparing\")\nop=api.call(\"POST\",p,dict(accountId=account[\"id\"],serverId=server,baselineVersionId=b[\"baselineVersionId\"],baselineHash=b[\"baselineHash\"],sharedProcessRestartAcknowledged=True))[\"id\"]\npath=p+\"/\"+op\npreview=api.call(\"GET\",path+\"/preview\")\ndigest=preview[\"candidateHash\"]\nrequire(preview[\"accountId\"]==account[\"id\"] and preview[\"serverId\"]==server and preview[\"baselineHash\"]==b[\"baselineHash\"],\"preview mismatch\")\nnote(\"staging\")\ndraft=api.call(\"POST\",path+\"/stage\",dict(candidateHash=digest,confirmSharedProcessRestart=True))\nids=[\"--audience\",aud,\"--operation\",op,\"--server\",server,\"--account\",account[\"id\"]]\nsigned=subprocess.check_output([mgr,\"held-sign-dispatch\",\"--key\",dk,*ids,\"--verifier-public-key\",vp,\"--candidate-hash\",digest,\"--confirm-shared-restart\"],input=json.dumps(draft).encode())\nstream=start_reality_stream(stack,work,origin.server_port)\nrequire_stream_progress(*stream)\nnote(\"issuing\")\nrequire(coord(\"issue\",data=signed).returncode==0,\"issue refused\")\nfor _ in range(60):\n    challenge=coord(\"export-traffic-challenge\",op)\n    if challenge.returncode==0:break\n    time.sleep(1)\nrequire(challenge.returncode==0,\"challenge missing\")\nrequire(api.call(\"GET\",status)[\"state\"]==\"awaiting_confirmation\",\"premature confirmation\")\nstream[0].wait(timeout=10)\nrequire(client.poll() is None,\"client exited\")\nnote(\"old stream ended; testing cached credential\")\ndef rejected():\n    probe=subprocess.run([\"curl\",\"-q\",\"--silent\",\"--max-time\",\"8\",\"--noproxy\",\"\",\"--socks5-hostname\",\"127.0.0.1:10808\",f\"http://127.0.0.1:{origin.server_port}/through-reality\"],stdout=subprocess.PIPE)\n    require(probe.returncode in (52,56,97) and not probe.stdout and client.poll() is None,\"cached denial inconclusive\")\nrejected()\nstop(client)\nremaining=start_client(stack,work,otherconfig,\"remaining\")\ntraffic(origin.server_port)\nstop(remaining)\nclient=start_client(stack,work,config,\"cached\")\nrejected()\nnote(\"remaining account reconnected; cached credential denied twice\")\nproof=subprocess.check_output([mgr,\"held-sign-traffic\",\"--key\",vk,*ids,\"--observed-at\",datetime.datetime.now(datetime.timezone.utc).isoformat(),\"--old-session-terminated\",\"--cached-credential-rejected\",\"--continuity\",\"remaining_account_reconnected\"],input=challenge.stdout)\nrequire(coord(\"confirm\",data=proof).returncode==0,\"confirmation refused\")\nrequire(api.call(\"GET\",status)[\"state\"]==\"confirmed\",\"confirmation missing\")\nnote(\"confirmed by Manager after signed traffic proof\")",'        ')+'\n\nif __name__ ==')
+          compile(s,'fixture','exec')
+          f.write_text(s)
+          PY
+          bash "$f" dist
