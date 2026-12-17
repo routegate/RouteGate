@@ -62,6 +62,9 @@ func testHeldRemovalAgentExchange(t *testing.T, recovery bool) {
 		return ProvisionHeldCoordinatorLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
 	})
 	checkHeldCoordinatorLogin(t, f.ctx, coordinatorPool)
+	if !recovery {
+		checkHeldCoordinatorPrivilegeDrift(t, f.ctx, f.pool, coordinatorPool)
+	}
 	coordinator := heldRemovalCoordinator(t, coordinatorPool, authority, verifier)
 	provision := func(role, password string) error {
 		return ProvisionHeldExchangeLogin(f.ctx, f.pool, runtimeUser, "../../migrations", role, password)
@@ -285,6 +288,36 @@ func checkHeldCoordinatorLogin(t *testing.T, ctx context.Context, pool *pgxpool.
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Fatalf("Coordinator login must be denied %s, got %v", query, err)
 		}
+	}
+}
+
+// Revalidate the actual deployed role, not just its initial provisioning.
+func checkHeldCoordinatorPrivilegeDrift(t *testing.T, ctx context.Context, admin, coordinator *pgxpool.Pool) {
+	t.Helper()
+	const role = "rg140_test_held_coordinator"
+	for _, tc := range []struct {
+		name, change, restore string
+	}{
+		{"agent bearer lookup", "GRANT EXECUTE ON FUNCTION routegate_dispatch.lock_exchange_agent(text) TO ", "REVOKE EXECUTE ON FUNCTION routegate_dispatch.lock_exchange_agent(text) FROM "},
+		{"Agent token hash", "GRANT SELECT (token_hash) ON public.agents TO ", "REVOKE SELECT (token_hash) ON public.agents FROM "},
+		{"human session token hash", "GRANT SELECT (token_hash) ON public.auth_sessions TO ", "REVOKE SELECT (token_hash) ON public.auth_sessions FROM "},
+		{"missing required lock", "REVOKE EXECUTE ON FUNCTION routegate_dispatch.lock_held_retirement(uuid) FROM ", "GRANT EXECUTE ON FUNCTION routegate_dispatch.lock_held_retirement(uuid) TO "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := admin.Exec(ctx, tc.change+role); err != nil {
+				t.Fatal(err)
+			}
+			admissionErr := CheckHeldCoordinatorLogin(ctx, coordinator)
+			if _, err := admin.Exec(ctx, tc.restore+role); err != nil {
+				t.Fatal(err)
+			}
+			if admissionErr == nil {
+				t.Fatal("Coordinator admission accepted altered privileges")
+			}
+			if err := CheckHeldCoordinatorLogin(ctx, coordinator); err != nil {
+				t.Fatal("Coordinator admission did not recover after restoring grants", err)
+			}
+		})
 	}
 }
 

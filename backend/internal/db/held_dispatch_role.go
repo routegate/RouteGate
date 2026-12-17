@@ -127,7 +127,24 @@ func CheckHeldCoordinatorLogin(ctx context.Context, pool runtimeAdmissionQuerier
 	err := pool.QueryRow(ctx, `SELECT
 		has_function_privilege(session_user,'routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea)','EXECUTE')
 		AND has_function_privilege(session_user,'routegate_dispatch.confirm_held_removal(uuid,jsonb,bytea,bytea)','EXECUTE')
-		AND has_column_privilege(session_user,'routegate_dispatch.removal_recovery_approvals','decision','INSERT')`).Scan(&allowed)
+		AND has_column_privilege(session_user,'routegate_dispatch.removal_recovery_approvals','decision','INSERT')
+		AND has_function_privilege(session_user,'routegate_dispatch.lock_held_server(uuid)','EXECUTE')
+		AND has_function_privilege(session_user,'routegate_dispatch.lock_held_preparation(uuid,uuid,uuid)','EXECUTE')
+		AND has_function_privilege(session_user,'routegate_dispatch.lock_held_subject(uuid,uuid)','EXECUTE')
+		AND has_function_privilege(session_user,'routegate_dispatch.lock_held_retirement(uuid)','EXECUTE')
+		AND NOT has_column_privilege(session_user,'public.agents','token_hash','SELECT')
+		AND NOT has_column_privilege(session_user,'public.auth_sessions','token_hash','SELECT')
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+			WHERE n.nspname='routegate_dispatch' AND p.prosecdef
+			AND p.oid NOT IN ('routegate_dispatch.lock_held_server(uuid)'::regprocedure,
+				'routegate_dispatch.lock_held_preparation(uuid,uuid,uuid)'::regprocedure,
+				'routegate_dispatch.lock_held_subject(uuid,uuid)'::regprocedure,
+				'routegate_dispatch.lock_held_retirement(uuid)'::regprocedure,
+				'routegate_dispatch.issue_held_removal(uuid,uuid,integer,bytea,uuid,uuid,uuid,uuid,uuid,bytea,bytea)'::regprocedure,
+				'routegate_dispatch.confirm_held_removal(uuid,jsonb,bytea,bytea)'::regprocedure)
+			AND has_function_privilege(session_user,p.oid,'EXECUTE')
+		)`).Scan(&allowed)
 	if err != nil {
 		return err
 	}
