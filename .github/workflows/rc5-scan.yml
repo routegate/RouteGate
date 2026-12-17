@@ -1,0 +1,67 @@
+name: Check signed rc5 archive without execution
+on:
+  push:
+    branches: [temp/rg140-rc5-scan]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Fetch and hash original archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir samples
+          gh api repos/routegate/RouteGate/actions/artifacts/17091056056/zip > samples/rc5.zip
+          echo 'f01defeb94128389f253af58edb7e128952c33700b708737bd35fbf8e16c1b41  samples/rc5.zip' | sha256sum -c -
+      - name: Extract regular files with synthetic names for scanning
+        shell: python
+        run: |
+          import zipfile, tarfile, pathlib, hashlib, io
+          root = pathlib.Path('samples')
+          count = total = 0
+          def write(name,data):
+              global count,total
+              count+=1
+              total+=len(data)
+              assert total < 1500000000
+              suffix=pathlib.PurePosixPath(name).suffix
+              if suffix not in ['.js','.css','.py','.sh','.json','.gz','.html','.sql']: suffix='.bin'
+              (root / (str(count)+suffix)).write_bytes(data)
+              if len(data)>1000000: print(count,repr(name),len(data),hashlib.sha256(data).hexdigest())
+          with zipfile.ZipFile(root/'rc5.zip') as z:
+              for item in z.infolist():
+                  if item.is_dir(): continue
+                  assert item.file_size<200000000
+                  data=z.read(item)
+                  write(item.filename,data)
+                  if item.filename.endswith('.tar.gz'):
+                      with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as t:
+                          for e in t:
+                              if e.isdir(): continue
+                              assert e.isfile() and e.size<200000000
+                              write(item.filename+'/'+e.name,t.extractfile(e).read())
+          print('files',count,'bytes',total)
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam || true
+          clamscan --version
+          clamscan --recursive --infected --max-filesize=250M --max-scansize=1500M samples
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object AntivirusEnabled,AntivirusSignatureLastUpdated,AntivirusSignatureVersion | Format-List
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "$pwd\samples" -DisableRemediation
+          exit $LASTEXITCODE
