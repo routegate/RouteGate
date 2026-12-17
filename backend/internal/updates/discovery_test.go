@@ -138,6 +138,12 @@ func TestOfficialReleaseDiscoveryMarksIncompleteRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover release: %v", err)
 	}
+	for version, want := range map[string]string{"v0.3.0": AvailabilityUpToDate, "v0.4.0-rc.4": AvailabilityCurrentNewer} {
+		got, err := NewOfficialReleaseDiscoverer(client).Discover(context.Background(), version, "linux", "amd64")
+		if err != nil || got.Availability != want || len(got.MissingAssets) != 0 {
+			t.Fatalf("installed %s: %+v, %v", version, got, err)
+		}
+	}
 	if result.Availability != AvailabilityIncompleteRelease || len(result.MissingAssets) != 1 {
 		t.Fatalf("unexpected result: %+v", result)
 	}

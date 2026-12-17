@@ -51,3 +51,19 @@ func TestExpectedDatabaseSchemaVersionMatchesLatestMigration(t *testing.T) {
 		t.Fatalf("expected database schema version=%d, latest migration=%d", ExpectedDatabaseSchemaVersion, latest)
 	}
 }
+
+func TestReleaseMetadata(t *testing.T) {
+	original := Version
+	defer func() { Version = original }()
+	for _, tc := range []struct{ version, channel, ui string }{
+		{"v0.2.0", "stable", "v0.2.0"},
+		{"v0.2.0-rc.4", "rc", "v0.2.0-rc.4"},
+		{"ci-test", "development", "dev"},
+	} {
+		Version = tc.version
+		info := Current()
+		if info.UpdateChannel != tc.channel || info.WebUIVersion != tc.ui || info.RecommendedAgentVersion != tc.ui || info.AutomaticUpdatesSupported {
+			t.Fatalf("unexpected metadata: %+v", info)
+		}
+	}
+}

@@ -57,6 +57,8 @@ function formatUpdateChannel(channel?: string | null): string {
   switch (channel?.toLowerCase()) {
     case 'development':
       return t('settings.channelDevelopment');
+    case 'rc':
+      return t('settings.channelRC');
     case 'stable':
       return t('settings.channelStable');
     default:

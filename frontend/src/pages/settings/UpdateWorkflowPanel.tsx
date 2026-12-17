@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   createUpdateApply,
+  getSystemVersion,
   createUpdateDiscovery,
   createUpdatePreflight,
   createUpdateStage,
@@ -20,6 +21,8 @@ type WorkflowState =
   | { kind: 'candidate'; discoveryJobId: string; result: UpdateDiscoveryResult }
   | { kind: 'verified'; stageJobId: string; result: UpdateStageResult }
   | { kind: 'completed'; job: UpdateJob }
+  | { kind: 'checking'; target: UpdateStageResult }
+  | { kind: 'running'; version: string }
   | { kind: 'unknown' }
   | { kind: 'error'; message: string };
 
@@ -74,6 +77,41 @@ export function UpdateWorkflowPanel() {
   const queryClient = useQueryClient();
   const [state, setState] = useState<WorkflowState>({ kind: 'idle' });
   const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    if (state.kind !== 'checking') return;
+    const { target } = state;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = setTimeout(() => {
+      stopped = true;
+      clearTimeout(timer);
+      setState({ kind: 'unknown' });
+    }, 60_000);
+
+    // A restart can interrupt the apply response. Only repeat read-only requests.
+    const check = async () => {
+      const current = await getSystemVersion().catch(() => null);
+      if (stopped) return;
+      if (current && target.verifiedVersion && target.verifiedCommit && target.expectedMigration &&
+          current.manager.version === target.verifiedVersion &&
+          current.manager.gitCommit === target.verifiedCommit &&
+          current.database.appliedSchemaVersion === target.expectedMigration &&
+          current.database.expectedSchemaVersion === Number(target.expectedMigration.split('_')[0])) {
+        clearTimeout(deadline);
+        queryClient.setQueryData(['system-version'], current);
+        setState({ kind: 'running', version: target.verifiedVersion });
+        return;
+      }
+      timer = setTimeout(check, 3000);
+    };
+    timer = setTimeout(check, 2000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(deadline);
+    };
+  }, [state, queryClient]);
 
   const checkMutation = useMutation({
     mutationFn: async () => {
@@ -130,7 +168,7 @@ export function UpdateWorkflowPanel() {
     onError: (error) => {
       setConfirming(false);
       if (applyOutcomeIsAmbiguous(error)) {
-        setState({ kind: 'unknown' });
+        setState(state.kind === 'verified' ? { kind: 'checking', target: state.result } : { kind: 'unknown' });
         return;
       }
       setState({ kind: 'error', message: mutationError(error) });
@@ -171,7 +209,7 @@ export function UpdateWorkflowPanel() {
 
       {state.kind === 'unavailable' && (
         <div
-          className={`settings-update-result ${state.result.availability === 'up_to_date' ? 'settings-update-result-success' : 'settings-update-result-warning'}`}
+          className={`settings-update-result ${['up_to_date', 'current_newer'].includes(state.result.availability) ? 'settings-update-result-success' : 'settings-update-result-warning'}`}
           role="status"
         >
           <strong>{t(discoveryMessages.get(state.result.availability) ?? 'settings.updateNoAction')}</strong>
@@ -252,6 +290,20 @@ export function UpdateWorkflowPanel() {
         <div className="settings-update-result settings-update-result-success">
           <strong>{t('settings.updateCompleted')}</strong>
           <p>{t('settings.updateCompletedHint')}</p>
+        </div>
+      )}
+
+      {state.kind === 'checking' && (
+        <div className="settings-update-result" role="status">{t('settings.updateCheckingManager')}</div>
+      )}
+
+      {state.kind === 'running' && (
+        <div className="settings-update-result" role="status">
+          <strong>{t('settings.updateManagerRunning')}: {state.version}</strong>
+          <p>{t('settings.updateManagerRunningHint')}</p>
+          <button type="button" className="button button-secondary" onClick={() => window.location.reload()}>
+            {t('settings.updateReload')}
+          </button>
         </div>
       )}
 

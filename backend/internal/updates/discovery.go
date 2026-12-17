@@ -114,6 +114,12 @@ func (d *OfficialReleaseDiscoverer) Discover(ctx context.Context, currentVersion
 	result.CandidateVersion = release.TagName
 	result.PublishedAt = publishedAt.UTC().Format(time.RFC3339)
 
+	// Older and equal releases cannot be installed. Legacy assets may predate signing.
+	result.Availability = compareReleaseVersions(currentVersion, release.TagName)
+	if result.Availability == AvailabilityCurrentNewer || result.Availability == AvailabilityUpToDate {
+		return result, nil
+	}
+
 	required := requiredReleaseAssets(release.TagName, runtimeArch)
 	assetsByName := make(map[string]githubReleaseAsset, len(release.Assets))
 	for _, asset := range release.Assets {
@@ -132,7 +138,6 @@ func (d *OfficialReleaseDiscoverer) Discover(ctx context.Context, currentVersion
 		return result, nil
 	}
 
-	result.Availability = compareReleaseVersions(currentVersion, release.TagName)
 	return result, nil
 }
 
