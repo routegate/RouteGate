@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/platform"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 type recoveryServiceAdapter struct {

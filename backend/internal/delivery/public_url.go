@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/publicurl"
+	"github.com/routegate/routegate/backend/internal/publicurl"
 )
 
 // NormalizePublicURL validates and normalizes RouteGate's configured public

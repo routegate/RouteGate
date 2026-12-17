@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/config"
 )
 
 const testTelegramBotToken = "123456789:TESTTOKENabcdefghijklmno"

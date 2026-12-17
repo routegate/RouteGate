@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/configs"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

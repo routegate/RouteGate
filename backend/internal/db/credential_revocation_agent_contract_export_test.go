@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

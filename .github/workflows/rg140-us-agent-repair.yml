@@ -43,7 +43,8 @@ jobs:
           set -euo pipefail
           test "$(git -C candidate rev-parse HEAD)" = "$AGENT_COMMIT"
           cd candidate/agent
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ikaevus/routegate/agent/internal/buildinfo.Version=production-like -X github.com/ikaevus/routegate/agent/internal/buildinfo.GitCommit=$AGENT_COMMIT" -o "$RUNNER_TEMP/routegate-agent" ./cmd/routegate-agent
+          module=$(go list -m)
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X ${module}/internal/buildinfo.Version=production-like -X ${module}/internal/buildinfo.GitCommit=$AGENT_COMMIT" -o "$RUNNER_TEMP/routegate-agent" ./cmd/routegate-agent
           echo "AGENT_SHA256=$(sha256sum "$RUNNER_TEMP/routegate-agent" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
       - name: Configure SSH
         env:

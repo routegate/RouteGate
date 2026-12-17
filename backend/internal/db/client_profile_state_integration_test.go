@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 type clientProfileState struct {

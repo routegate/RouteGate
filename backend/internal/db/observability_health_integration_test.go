@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/observability"
+	"github.com/routegate/routegate/backend/internal/observability"
 )
 
 func TestHealthRepositoryPersistsCurrentStateAndTransitions(t *testing.T) {

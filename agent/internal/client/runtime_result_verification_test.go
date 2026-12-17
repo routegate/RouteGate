@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 func TestRuntimeMutationResultVerification(t *testing.T) {

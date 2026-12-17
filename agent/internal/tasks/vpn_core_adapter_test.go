@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/platform"
 )
 
 func TestSingBoxVLESSAdapterDescriptorMatchesManagedCapability(t *testing.T) {

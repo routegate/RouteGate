@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 type VPNAccessResolver struct {

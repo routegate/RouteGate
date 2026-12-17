@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	wgcredentials "github.com/ikaevus/routegate/backend/internal/wireguard"
+	wgcredentials "github.com/routegate/routegate/backend/internal/wireguard"
 )
 
 // Membership is additive until the explicitly acknowledged cleanup side is

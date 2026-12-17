@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 )
 
 func recoveryReplyBody(claim recoveryobserve.TokenBoundEvidenceV1,mac string,reply recoveryobserve.ObservationReply) map[string]any{

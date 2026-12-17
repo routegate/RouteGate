@@ -10,7 +10,7 @@ import (
 
  "github.com/jackc/pgx/v5/pgxpool"
 
- "github.com/ikaevus/routegate/backend/internal/revocations"
+ "github.com/routegate/routegate/backend/internal/revocations"
  "github.com/jackc/pgx/v5/pgconn"
 )
 

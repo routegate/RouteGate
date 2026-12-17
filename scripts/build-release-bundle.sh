@@ -76,7 +76,7 @@ build_architecture() {
     cd "$ROOT_DIR/backend"
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
       -trimpath \
-      -ldflags "-s -w -X github.com/ikaevus/routegate/backend/internal/buildinfo.Version=${VERSION} -X github.com/ikaevus/routegate/backend/internal/buildinfo.GitCommit=${COMMIT} -X github.com/ikaevus/routegate/backend/internal/buildinfo.BuildDate=${BUILD_DATE} -X github.com/ikaevus/routegate/backend/internal/buildinfo.AgentInstallerSHA256=${AGENT_INSTALLER_SHA256} -X github.com/ikaevus/routegate/backend/internal/buildinfo.AgentBundleBaseURL=${AGENT_BUNDLE_BASE_URL}" \
+      -ldflags "-s -w -X github.com/routegate/routegate/backend/internal/buildinfo.Version=${VERSION} -X github.com/routegate/routegate/backend/internal/buildinfo.GitCommit=${COMMIT} -X github.com/routegate/routegate/backend/internal/buildinfo.BuildDate=${BUILD_DATE} -X github.com/routegate/routegate/backend/internal/buildinfo.AgentInstallerSHA256=${AGENT_INSTALLER_SHA256} -X github.com/routegate/routegate/backend/internal/buildinfo.AgentBundleBaseURL=${AGENT_BUNDLE_BASE_URL}" \
       -o "$stage_dir/bin/routegate-manager" \
       ./cmd/routegate-manager
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
@@ -88,7 +88,7 @@ build_architecture() {
     cd "$ROOT_DIR/agent"
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
       -trimpath \
-      -ldflags "-s -w -X github.com/ikaevus/routegate/agent/internal/buildinfo.Version=${VERSION} -X github.com/ikaevus/routegate/agent/internal/buildinfo.GitCommit=${COMMIT} -X github.com/ikaevus/routegate/agent/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+      -ldflags "-s -w -X github.com/routegate/routegate/agent/internal/buildinfo.Version=${VERSION} -X github.com/routegate/routegate/agent/internal/buildinfo.GitCommit=${COMMIT} -X github.com/routegate/routegate/agent/internal/buildinfo.BuildDate=${BUILD_DATE}" \
       -o "$stage_dir/bin/routegate-agent" \
       ./cmd/routegate-agent
   )

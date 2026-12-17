@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 // fakeDeviceAccessLookup is a minimal in-memory deviceAccessLookup so

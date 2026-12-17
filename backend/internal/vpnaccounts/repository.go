@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
-	wgcredentials "github.com/ikaevus/routegate/backend/internal/wireguard"
+	"github.com/routegate/routegate/backend/internal/platform"
+	wgcredentials "github.com/routegate/routegate/backend/internal/wireguard"
 )
 
 // repositoryDB is the subset of a connection pool the repository uses. A

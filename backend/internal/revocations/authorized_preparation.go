@@ -3,7 +3,7 @@ package revocations
 import (
 	"context"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/auth"
 )
 
 // preparationReservation is deliberately narrow: the authorization adapter

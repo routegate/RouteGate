@@ -11,19 +11,19 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/config"
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/db"
-	"github.com/ikaevus/routegate/backend/internal/delivery"
-	"github.com/ikaevus/routegate/backend/internal/geoip"
-	routegatehttp "github.com/ikaevus/routegate/backend/internal/http"
-	"github.com/ikaevus/routegate/backend/internal/maintenance"
-	"github.com/ikaevus/routegate/backend/internal/observability"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
-	"github.com/ikaevus/routegate/backend/internal/servers"
-	"github.com/ikaevus/routegate/backend/internal/updates"
+	"github.com/routegate/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/db"
+	"github.com/routegate/routegate/backend/internal/delivery"
+	"github.com/routegate/routegate/backend/internal/geoip"
+	routegatehttp "github.com/routegate/routegate/backend/internal/http"
+	"github.com/routegate/routegate/backend/internal/maintenance"
+	"github.com/routegate/routegate/backend/internal/observability"
+	"github.com/routegate/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/servers"
+	"github.com/routegate/routegate/backend/internal/updates"
 )
 
 type App struct {

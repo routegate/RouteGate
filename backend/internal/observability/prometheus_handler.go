@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/buildinfo"
+	"github.com/routegate/routegate/backend/internal/buildinfo"
 )
 
 const prometheusContentType = "text/plain; version=0.0.4; charset=utf-8"

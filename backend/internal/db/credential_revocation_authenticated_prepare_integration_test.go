@@ -3,8 +3,8 @@ package db
 import (
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/revocations"
 )
 
 // Authorization is an internal review gate only: there is no registered

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/auth"
 )
 
 type fakePreparationReservation struct {

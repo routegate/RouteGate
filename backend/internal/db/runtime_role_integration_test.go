@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
-	"github.com/ikaevus/routegate/backend/internal/traffic"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/traffic"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/agent/internal/client"
-	"github.com/ikaevus/routegate/agent/internal/systeminfo"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/client"
+	"github.com/routegate/routegate/agent/internal/systeminfo"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 var errRuntimeMutationRecovery = errors.New("runtime mutation recovery required; no automatic retry or unlock")

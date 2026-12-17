@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryauth"
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryauth"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 )
 
 // Fixture scope is a disposable PostgreSQL schema. The evidence values are

@@ -3,7 +3,7 @@ package tasks
 import (
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/platform"
 )
 
 func TestSingBoxShadowsocksAdapterDescriptor(t *testing.T) {

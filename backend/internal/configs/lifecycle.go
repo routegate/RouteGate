@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 var ErrConfigVersionCurrent = errors.New("current config version cannot be deleted")

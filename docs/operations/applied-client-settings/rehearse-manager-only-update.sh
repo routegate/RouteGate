@@ -67,7 +67,10 @@ git -C "$repo" worktree add --quiet --detach "$W/target" "$TARGET_REF"
 
 echo "== databases: seed schema 155 with the base build, derive the clean variant"
 admin -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB"
+base_module=$(cd "$W/base/backend" && go list -m)
+target_module=$(cd "$W/target/backend" && go list -m)
 git -C "$repo" show "$TARGET_REF:docs/operations/applied-client-settings/rehearsal/seed_schema155_test.go.txt" \
+  | sed "s|$target_module/internal/|$base_module/internal/|g" \
   >"$W/base/backend/internal/db/zz_rehearsal_seed155_test.go"
 # The seed refuses any database whose name does not end in _rehearsal.
 (cd "$W/base/backend" && REHEARSAL_DATABASE_URL="$URL" go test ./internal/db -run '^TestRehearsalSeed155$' -count=1 >/dev/null)

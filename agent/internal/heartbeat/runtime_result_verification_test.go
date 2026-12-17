@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/config"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/config"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 func TestRuntimeMutationVerifiedResultRetainsFence(t *testing.T) {

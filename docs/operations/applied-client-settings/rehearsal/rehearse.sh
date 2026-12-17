@@ -54,7 +54,10 @@ echo "== 1. seed schema 155 with base build $BASE_REF"
 git -C "$repo" worktree add --quiet --detach "$work/base" "$BASE_REF"
 expected=$(sed -n 's/.*ExpectedDatabaseSchemaVersion *= *\([0-9]*\).*/\1/p' "$work/base/backend/internal/buildinfo/buildinfo.go" | head -1)
 [[ "$expected" == "155" ]] || { echo "base build expects schema $expected, not 155" >&2; exit 1; }
-cp "$here/seed_schema155_test.go.txt" "$work/base/backend/internal/db/zz_rehearsal_seed155_test.go"
+# The seed uses today's module name; the base is a historical checkout.
+base_module=$(cd "$work/base/backend" && go list -m)
+sed "s|github.com/routegate/routegate/backend/internal/|$base_module/internal/|g" \
+  "$here/seed_schema155_test.go.txt" >"$work/base/backend/internal/db/zz_rehearsal_seed155_test.go"
 (cd "$work/base/backend" && REHEARSAL_DATABASE_URL="$REHEARSAL_DATABASE_URL" \
   go test ./internal/db -run '^TestRehearsalSeed155$' -count=1 >/dev/null)
 

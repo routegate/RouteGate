@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 )
 
 func authenticatedObservationFixture(t *testing.T, expiry time.Duration) (

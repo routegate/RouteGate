@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/analytics"
+	"github.com/routegate/routegate/backend/internal/analytics"
 )
 
 func TestAnalyticsOverviewProjectsLocationHealthTelemetryAndAlerts(t *testing.T) {

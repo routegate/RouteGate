@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/platform"
 )
 
 const mtprotoValidationTimeout = 10 * time.Second

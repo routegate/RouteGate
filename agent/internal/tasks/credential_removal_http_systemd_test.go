@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/client"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/client"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 // Opt-in only: uses a disposable CI VM, a temporary systemd unit and loopback.

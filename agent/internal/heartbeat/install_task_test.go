@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/vpncoreinstall"
+	"github.com/routegate/routegate/agent/internal/vpncoreinstall"
 )
 
 func TestInstallationReportMapIsStructuredAndOmitsCommandOutput(t *testing.T) {

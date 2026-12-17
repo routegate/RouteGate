@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 func TestBuildProtocolConnectURLKeepsEveryCredentialInFragment(t *testing.T) {

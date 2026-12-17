@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 const syntheticRecoveryAgentBearer = "rg_agent_dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnY"

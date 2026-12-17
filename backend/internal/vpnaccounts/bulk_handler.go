@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 type bulkAccountRepository interface {

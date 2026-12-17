@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ikaevus/routegate/backend/internal/portal"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/portal"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 // TestMigratedLegacyTokenRotationSemantics is the item-1 regression test: a

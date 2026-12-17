@@ -1,4 +1,4 @@
-module github.com/ikaevus/routegate/backend
+module github.com/routegate/routegate/backend
 
 go 1.25.0
 

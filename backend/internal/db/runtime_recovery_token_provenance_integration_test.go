@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 )
 
 func tokenBoundObservationFixture(t *testing.T,expiry time.Duration) (

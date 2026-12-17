@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/audit"
 )
 
 type fakeAuditRecorder struct {

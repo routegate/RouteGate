@@ -5,9 +5,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/config"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 func NewConfiguredWorker(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) *Worker {

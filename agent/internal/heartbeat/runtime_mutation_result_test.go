@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/config"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/config"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 func TestFencedDispatchDurableResultProcessDeath(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/auth"
 )
 
 func withPortalTestUser(request *http.Request, email string, status string, permissions []string) *http.Request {

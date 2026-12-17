@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/config"
-	"github.com/ikaevus/routegate/backend/internal/delivery"
-	"github.com/ikaevus/routegate/backend/internal/secrets"
+	"github.com/routegate/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/delivery"
+	"github.com/routegate/routegate/backend/internal/secrets"
 )
 
 func TestManagedTelegramSettingsEncryptSecretAndApplyWithoutRestart(t *testing.T) {

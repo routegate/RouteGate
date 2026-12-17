@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/observability"
+	"github.com/routegate/routegate/backend/internal/observability"
 )
 
 func TestAlertEngineLifecycleRecoveryAndFlapProtection(t *testing.T) {

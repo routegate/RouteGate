@@ -1,6 +1,6 @@
 package audit
 
-import "github.com/ikaevus/routegate/backend/internal/secrets"
+import "github.com/routegate/routegate/backend/internal/secrets"
 
 const redactedValue = secrets.RedactedValue
 

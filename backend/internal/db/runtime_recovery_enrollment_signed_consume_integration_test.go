@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryenroll"
+	"github.com/routegate/routegate/backend/internal/recoveryenroll"
 )
 
 // The signed payload is constructed from the synthetic disposable fixture.

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/httpx"
 	"github.com/jackc/pgx/v5"
 )
 

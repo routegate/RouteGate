@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 // An HTTP 404 after a lost acknowledgement is not positive evidence of

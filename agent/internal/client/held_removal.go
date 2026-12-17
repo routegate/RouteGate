@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 const heldRemovalPath = "/api/v1/agent/credential-removals/"

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/revocations"
 )
 
 // Adapted from historical #713 signature-contract tests. The verifier runs

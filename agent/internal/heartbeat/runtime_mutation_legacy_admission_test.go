@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 // The opt-in runtime fence intentionally leaves legacy service tasks working

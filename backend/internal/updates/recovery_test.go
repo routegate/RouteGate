@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/audit"
 )
 
 type fakeInterruptedJobRepository struct {

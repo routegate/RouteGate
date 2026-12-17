@@ -74,8 +74,8 @@ function scan(file, body) {
   const lines = body.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i]
-    // Go import/linker identifiers are local module names, not repository URLs.
-    for (const match of ln.matchAll(/(?<!github\.com\/)ikaevus\/routegate\b|https?:\/\/github\.com\/ikaevus\/routegate\b|github\.com\/ikaevus\/routegate\b(?!\/(?:agent|backend)\/)/gi)) {
+    // The retired namespace is forbidden even in Go import/linker examples.
+    for (const match of ln.matchAll(/ikaevus\/routegate\b/gi)) {
       flag(file, i + 1, 'legacy-github-owner', match[0])
     }
     if (/^\s{0,3}(?:\x60{3,}|~{3,})/.test(ln)) { fenced = !fenced; continue }

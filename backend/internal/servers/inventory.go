@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 const nodeConnectionStaleAfter = 2 * time.Minute

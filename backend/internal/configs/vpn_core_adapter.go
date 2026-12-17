@@ -1,6 +1,6 @@
 package configs
 
-import "github.com/ikaevus/routegate/backend/internal/platform"
+import "github.com/routegate/routegate/backend/internal/platform"
 
 type vpnCoreAdapter interface {
 	Descriptor() platform.VPNCoreAdapterDescriptor

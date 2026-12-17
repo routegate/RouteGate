@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 func TestAutomaticSelectionUsesExplicitAccountProtocolForCandidateEvidence(t *testing.T) {

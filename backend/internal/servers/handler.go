@@ -13,12 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/buildinfo"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/buildinfo"
+	"github.com/routegate/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 type serverRepository interface {

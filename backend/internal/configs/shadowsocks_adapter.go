@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 const (

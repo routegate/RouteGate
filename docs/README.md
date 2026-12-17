@@ -49,9 +49,10 @@ use that same repository by default. Keep the signer identity pinned to the
 reviewed release workflow. Older published tags and installed binaries may
 retain their original download or signer namespace. Do not remove that
 namespace until the published install/update paths and existing installations
-have a verified migration plan. Go module import paths and linker symbols are
-local build identifiers, not download endpoints; changing them also requires
-review of binary build metadata compatibility.
+have a verified migration plan. The consolidated Go modules and linker
+symbols use the canonical organization namespace. The compatibility reader
+for installed Manager build metadata recognizes both the historical and
+current symbol names, rejecting ambiguous values or mixed namespaces.
 
 ## Keeping this documentation accurate
 

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/config"
-	"github.com/ikaevus/routegate/agent/internal/systeminfo"
-	"github.com/ikaevus/routegate/agent/internal/traffic"
+	"github.com/routegate/routegate/agent/internal/config"
+	"github.com/routegate/routegate/agent/internal/systeminfo"
+	"github.com/routegate/routegate/agent/internal/traffic"
 )
 
 func TestRegisterSendsVersionAndProtocol(t *testing.T) {

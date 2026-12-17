@@ -32,11 +32,23 @@ class TrafficRolloutTests(unittest.TestCase):
     def test_preserve_existing_onboarding_metadata_without_guessing(self):
         base = 'https://us.routegate.org/bootstrap/' + 'a' * 40
         digest = 'b' * 64
-        prefix = 'github.com/ikaevus/routegate/backend/internal/buildinfo.'
-        sample = ('build\t-ldflags="-X ' + prefix + 'AgentBundleBaseURL=' + base + ' -X ' + prefix + 'AgentInstallerSHA256=' + digest + '"\n').encode()
-        self.assertEqual(rollout.bootstrap_metadata(sample), {'AgentBundleBaseURL': base, 'AgentInstallerSHA256': digest})
+        expected = {'AgentBundleBaseURL': base, 'AgentInstallerSHA256': digest}
+        samples = []
+        for owner in ('ikaevus', 'routegate'):
+            prefix = f'github.com/{owner}/routegate/backend/internal/buildinfo.'
+            sample = ('build\t-ldflags="-X ' + prefix + 'AgentBundleBaseURL=' + base + ' -X ' + prefix + 'AgentInstallerSHA256=' + digest + '"\n').encode()
+            samples.append(sample)
+            with self.subTest(owner=owner):
+                self.assertEqual(rollout.bootstrap_metadata(sample), expected)
+                self.assertEqual(rollout.bootstrap_metadata(sample + sample), expected)
+                with self.assertRaises(rollout.Stop):
+                    rollout.bootstrap_metadata(sample.replace(b'https://us.routegate.org', b'https://other.example'))
+                with self.assertRaises(rollout.Stop):
+                    rollout.bootstrap_metadata(sample + sample.replace(digest.encode(), b'c' * 64))
         with self.assertRaises(rollout.Stop):
-            rollout.bootstrap_metadata(sample.replace(b'https://us.routegate.org', b'https://other.example'))
+            rollout.bootstrap_metadata(samples[0] + samples[1])
+        with self.assertRaises(rollout.Stop):
+            rollout.bootstrap_metadata(samples[0].replace(b'ikaevus', b'routegate', 1))
         with self.assertRaises(rollout.Stop):
             rollout.bootstrap_metadata(b'no metadata')
     def test_read_only_diagnosis_reports_actual_pipeline_gaps_without_binary_scraping(self):

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 

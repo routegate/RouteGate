@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/auth"
 	"github.com/jackc/pgx/v5"
 )
 

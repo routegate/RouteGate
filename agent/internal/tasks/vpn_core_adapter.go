@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/platform"
 )
 
 // VPNCoreAdapter owns the VPN Core-specific parts of the Agent apply

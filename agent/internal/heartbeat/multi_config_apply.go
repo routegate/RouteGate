@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 type preparedConfigRuntime struct {

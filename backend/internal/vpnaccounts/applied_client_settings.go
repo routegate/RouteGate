@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 // ErrNodeConfigNotApplied reports a node whose saved settings have never been

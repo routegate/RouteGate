@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/servers"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/servers"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 type realityTestKey struct{ private, public string }

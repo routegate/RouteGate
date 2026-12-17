@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 // observationReplySubmission is a versioned JSON envelope. It intentionally

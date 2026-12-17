@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 // RecoveryPendingAttempt is an Agent-owned, read-only Manager poll result.

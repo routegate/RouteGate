@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 func TestPlatformUpdateReconciliationReportIsBoundedProjection(t *testing.T) {

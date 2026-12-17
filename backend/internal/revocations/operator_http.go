@@ -6,8 +6,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 func MountOperatorRoutes(mux *http.ServeMux, authenticate func(http.Handler) http.Handler, service *Service) {

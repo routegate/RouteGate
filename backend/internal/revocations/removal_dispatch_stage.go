@@ -4,7 +4,7 @@ import (
  "context"
  "time"
 
- "github.com/ikaevus/routegate/backend/internal/auth"
+ "github.com/routegate/routegate/backend/internal/auth"
 )
 
 // StagedCredentialRemoval is immutable, secret-free intent metadata.

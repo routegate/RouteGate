@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/agents"
 )
 
 const TaskKindCredentialRemoval = "vless_credential_removal_v1"

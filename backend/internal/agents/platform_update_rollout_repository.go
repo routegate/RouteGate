@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/ikaevus/routegate/backend/internal/buildinfo"
+	"github.com/routegate/routegate/backend/internal/buildinfo"
 	"github.com/jackc/pgx/v5"
 )
 

@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/revocations"
 )
 
 func TestHeldRemovalOperatorRoutes(t *testing.T) {

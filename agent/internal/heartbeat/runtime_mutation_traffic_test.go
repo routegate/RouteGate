@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/config"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/config"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 // Regression: the newer traffic-accounting heartbeat must coexist with the

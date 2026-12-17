@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/revocations"
 )
 
 func runHeldSignTraffic(args []string, input io.Reader, output io.Writer) error {

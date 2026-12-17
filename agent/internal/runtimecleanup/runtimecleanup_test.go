@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/config"
+	"github.com/routegate/routegate/agent/internal/config"
 )
 
 func TestAnalyzeCleanupVerifyPreservesNewestBackup(t *testing.T) {

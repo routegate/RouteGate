@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/auth"
 )
 
 const rolloutHTTPTestID = "550e8400-e29b-41d4-a716-446655440000"

@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	wgcredentials "github.com/ikaevus/routegate/backend/internal/wireguard"
+	wgcredentials "github.com/routegate/routegate/backend/internal/wireguard"
 )
 
 type clientProtocolPreparer interface {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 )
 
 func requestRecoveryTransport(t *testing.T,handler http.HandlerFunc,method,token string,body any) *httptest.ResponseRecorder {

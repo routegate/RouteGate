@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/secrets"
+	"github.com/routegate/routegate/backend/internal/secrets"
 )
 
 const subscriptionTokenPrefix = "rgsub_"

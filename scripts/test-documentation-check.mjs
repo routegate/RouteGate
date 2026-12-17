@@ -47,6 +47,7 @@ test('auditor rejects broken relative references and historical first-install co
       'https://api.github.com/repos/ikaevus/RouteGate/releases/latest',
       'ikaevus/RouteGate',
       'https://github.com/ikaevus/routegate/backend/internal/buildinfo',
+      'github.com/ikaevus/routegate/backend/internal/buildinfo',
     ]) {
       writeFileSync(readme, Buffer.concat([
         original, Buffer.from('\n~~~sh\n' + reference + '\n~~~\n'),
@@ -57,7 +58,7 @@ test('auditor rejects broken relative references and historical first-install co
     }
 
     writeFileSync(readme, Buffer.concat([
-      original, Buffer.from('\n~~~go\nimport "github.com/ikaevus/routegate/backend/internal/buildinfo"\n~~~\n'),
+      original, Buffer.from('\n~~~go\nimport "github.com/routegate/routegate/backend/internal/buildinfo"\n~~~\n'),
     ]))
     const localModule = runCheck()
     assert.equal(localModule.status, 0, localModule.stderr)

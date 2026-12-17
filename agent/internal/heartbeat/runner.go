@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/client"
-	"github.com/ikaevus/routegate/agent/internal/config"
-	"github.com/ikaevus/routegate/agent/internal/presence"
-	"github.com/ikaevus/routegate/agent/internal/runtimecleanup"
-	"github.com/ikaevus/routegate/agent/internal/systeminfo"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
-	"github.com/ikaevus/routegate/agent/internal/traffic"
+	"github.com/routegate/routegate/agent/internal/client"
+	"github.com/routegate/routegate/agent/internal/config"
+	"github.com/routegate/routegate/agent/internal/presence"
+	"github.com/routegate/routegate/agent/internal/runtimecleanup"
+	"github.com/routegate/routegate/agent/internal/systeminfo"
+	"github.com/routegate/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/traffic"
 )
 
 type Runner struct {

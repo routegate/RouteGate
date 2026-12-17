@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/recoveryauth"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/recoveryauth"
 )
 
 func verifiedRecoveryActor(f recoveryLedgerFixture) auth.AuthenticatedUser {

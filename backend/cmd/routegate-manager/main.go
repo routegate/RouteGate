@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/app"
-	"github.com/ikaevus/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/app"
+	"github.com/routegate/routegate/backend/internal/config"
 )
 
 func main() {

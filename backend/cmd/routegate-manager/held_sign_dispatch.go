@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/revocations"
 )
 
 func runHeldSignDispatch(args []string, input io.Reader, output io.Writer) error {

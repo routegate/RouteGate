@@ -93,18 +93,20 @@ mkdir -p \
 
 (
   cd backend
+  module=$(go list -m)
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath \
-    -ldflags "-s -w -X github.com/ikaevus/routegate/backend/internal/buildinfo.Version=${VERSION} -X github.com/ikaevus/routegate/backend/internal/buildinfo.GitCommit=${COMMIT} -X github.com/ikaevus/routegate/backend/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+    -ldflags "-s -w -X ${module}/internal/buildinfo.Version=${VERSION} -X ${module}/internal/buildinfo.GitCommit=${COMMIT} -X ${module}/internal/buildinfo.BuildDate=${BUILD_DATE}" \
     -o "$OUT/bin/routegate-manager" \
     ./cmd/routegate-manager
 )
 
 (
   cd agent
+  module=$(go list -m)
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath \
-    -ldflags "-s -w -X github.com/ikaevus/routegate/agent/internal/buildinfo.Version=${VERSION} -X github.com/ikaevus/routegate/agent/internal/buildinfo.GitCommit=${COMMIT} -X github.com/ikaevus/routegate/agent/internal/buildinfo.BuildDate=${BUILD_DATE}" \
+    -ldflags "-s -w -X ${module}/internal/buildinfo.Version=${VERSION} -X ${module}/internal/buildinfo.GitCommit=${COMMIT} -X ${module}/internal/buildinfo.BuildDate=${BUILD_DATE}" \
     -o "$OUT/bin/routegate-agent" \
     ./cmd/routegate-agent
 )

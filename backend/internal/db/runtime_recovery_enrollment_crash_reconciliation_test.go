@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryenroll"
+	"github.com/routegate/routegate/backend/internal/recoveryenroll"
 )
 
 func expectManualEnrollmentHistoryV1(

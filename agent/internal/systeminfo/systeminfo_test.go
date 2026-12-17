@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/ikaevus/routegate/agent/internal/vpncoreinstall"
+	"github.com/routegate/routegate/agent/internal/vpncoreinstall"
 )
 
 func TestParseLoadAverage(t *testing.T) {

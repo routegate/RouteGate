@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
-	wgcredentials "github.com/ikaevus/routegate/backend/internal/wireguard"
+	"github.com/routegate/routegate/backend/internal/platform"
+	wgcredentials "github.com/routegate/routegate/backend/internal/wireguard"
 )
 
 type accountProtocolSelection struct {

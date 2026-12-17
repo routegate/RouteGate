@@ -607,6 +607,10 @@ jobs:
         run: |
           fixture=$(mktemp -d)
           tar -xzf "$DIST_DIR/routegate-ci-test-linux-amd64.tar.gz" -C "$fixture"
+          # Verify the packaged executables really use the canonical Go modules.
+          go version -m "$fixture/bin/routegate-manager" | grep -F $'\tmod\tgithub.com/routegate/routegate/backend\t'
+          go version -m "$fixture/bin/routegate-migrate" | grep -F $'\tmod\tgithub.com/routegate/routegate/backend\t'
+          go version -m "$fixture/bin/routegate-agent" | grep -F $'\tmod\tgithub.com/routegate/routegate/agent\t'
           container=$(docker run -d --rm --publish 127.0.0.1::5432 \
             -e POSTGRES_PASSWORD=disposable-ci-only \
             -e "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust" \

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/ikaevus/routegate/backend/internal/db"
+	"github.com/routegate/routegate/backend/internal/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

@@ -13,7 +13,7 @@ ARG ROUTEGATE_GIT_COMMIT=unknown
 ARG ROUTEGATE_BUILD_DATE=unknown
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags "-X github.com/ikaevus/routegate/backend/internal/buildinfo.Version=${ROUTEGATE_VERSION} -X github.com/ikaevus/routegate/backend/internal/buildinfo.GitCommit=${ROUTEGATE_GIT_COMMIT} -X github.com/ikaevus/routegate/backend/internal/buildinfo.BuildDate=${ROUTEGATE_BUILD_DATE}" \
+    -ldflags "-X github.com/routegate/routegate/backend/internal/buildinfo.Version=${ROUTEGATE_VERSION} -X github.com/routegate/routegate/backend/internal/buildinfo.GitCommit=${ROUTEGATE_GIT_COMMIT} -X github.com/routegate/routegate/backend/internal/buildinfo.BuildDate=${ROUTEGATE_BUILD_DATE}" \
     -o /out/routegate-manager ./cmd/routegate-manager
 
 FROM gcr.io/distroless/static-debian12:nonroot

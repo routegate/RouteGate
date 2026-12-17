@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryenroll"
+	"github.com/routegate/routegate/backend/internal/recoveryenroll"
 )
 
 // RG-140: test-only checks on a disposable PostgreSQL schema. A real

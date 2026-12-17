@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/traffic"
+	"github.com/routegate/routegate/backend/internal/traffic"
 )
 
 func TestRenderE2EPersistsAssignedRoutingProfileSplitTunnelRules(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/ikaevus/routegate/agent/internal/diagnostics"
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/diagnostics"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 func (r *Runner) processDiagnosticTask(ctx context.Context, task tasks.ConfigTask) error {

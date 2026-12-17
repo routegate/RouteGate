@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryobserve"
+	"github.com/routegate/routegate/backend/internal/recoveryobserve"
 )
 
 func hasEnrollmentPreflightReasonV1(result recoveryEnrollmentPreflightV1, reason string) bool {

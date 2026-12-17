@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/tasks"
 )
 
 func (r *Runner) processVPNCoreServiceTask(ctx context.Context, task tasks.ConfigTask) error {

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/recoveryenroll"
+	"github.com/routegate/routegate/backend/internal/recoveryenroll"
 )
 
 // This file ONLY verifies atomic PostgreSQL audit attribution in isolated

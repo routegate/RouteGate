@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 // CandidatesForProtocol evaluates the group using one required protocol rather

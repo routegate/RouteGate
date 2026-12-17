@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/traffic/v2rayapi"
+	"github.com/routegate/routegate/agent/internal/traffic/v2rayapi"
 	"google.golang.org/grpc"
 )
 

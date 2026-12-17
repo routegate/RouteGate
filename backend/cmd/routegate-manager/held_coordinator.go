@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/db"
-	"github.com/ikaevus/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/db"
+	"github.com/routegate/routegate/backend/internal/revocations"
 )
 
 func runHeldCoordinator(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
