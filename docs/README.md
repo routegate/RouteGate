@@ -46,7 +46,12 @@ continuity issues must also be reviewed.
 [Manager artifact staging](architecture/manager-artifact-staging.md) uses
 `routegate/RouteGate` for GitHub release downloads. The installer and Agent
 use that same repository by default. Keep the signer identity pinned to the
-reviewed release workflow.
+reviewed release workflow. Older published tags and installed binaries may
+retain their original download or signer namespace. Do not remove that
+namespace until the published install/update paths and existing installations
+have a verified migration plan. Go module import paths and linker symbols are
+local build identifiers, not download endpoints; changing them also requires
+review of binary build metadata compatibility.
 
 ## Keeping this documentation accurate
 
@@ -58,7 +63,8 @@ node scripts/check-documentation.mjs
 ```
 
 This deterministic check covers tracked Markdown/TXT paths and prevents
-obsolete first-install snippets from re-entering the primary guides.
+obsolete first-install snippets from re-entering the primary guides and
+retired repository references from re-entering any tracked documentation.
 The companion `scripts/check-release-doc-assets.mjs` verifies exact pinned
 GitHub tag/release-asset URLs through the GitHub API. The
 [Documentation consistency workflow](../.github/workflows/documentation.yml)

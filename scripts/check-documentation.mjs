@@ -74,6 +74,10 @@ function scan(file, body) {
   const lines = body.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i]
+    // Go import/linker identifiers are local module names, not repository URLs.
+    for (const match of ln.matchAll(/(?<!github\.com\/)ikaevus\/routegate\b|https?:\/\/github\.com\/ikaevus\/routegate\b|github\.com\/ikaevus\/routegate\b(?!\/(?:agent|backend)\/)/gi)) {
+      flag(file, i + 1, 'legacy-github-owner', match[0])
+    }
     if (/^\s{0,3}(?:\x60{3,}|~{3,})/.test(ln)) { fenced = !fenced; continue }
     if (fenced) continue
     for (const match of ln.matchAll(/!?\[[^\]]+\]\((<[^>]+>|[^)\n]+)\)/g)) checkLink(file, i + 1, match[1])
@@ -108,7 +112,6 @@ if (process.argv.includes('--inventory')) {
   const checks = [
     ['legacy-install-tag', /(?:VERSION\s*=\s*v0\.1\.0\b|--version\s+v0\.1\.0\b|\/v0\.1\.0\/install\.sh\b)/],
     ['unpublished-version-url', /\/releases\/download\/v0\.2\.0(?:-[^/\s]+)?\//],
-    ['legacy-github-owner', /(?:github\.com|raw\.githubusercontent\.com)\/ikaevus\/RouteGate/],
     ['old-pages-host', /routegate\.github\.io\/RouteGate/],
     ['moving-branch-installer', /(?:githubusercontent\.com\/routegate\/RouteGate\/(?:main|HEAD)\/install\.sh|raw\.githubusercontent\.com\/routegate\/RouteGate\/(?:main|HEAD)\/install\.sh)/],
     ['explicit-install-script', /(?:curl|wget|bash|sudo).{0,130}(?:install\.sh|routegate-install)/],
@@ -171,7 +174,7 @@ if (process.argv.includes('--anchor-inventory')) {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s_-]/gu, '')
     .trim()
-    .replace(/\s+/g, '-')
+    .replace(/\s/g, '-')
   function headings(file) {
     if (cache.has(file)) return cache.get(file)
     const ids = new Set(), count = new Map()
