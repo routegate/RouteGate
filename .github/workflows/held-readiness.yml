@@ -1,0 +1,112 @@
+name: Isolated held exchange readiness
+on:
+  push:
+    branches: [temp/rg140-held-233607ee-b]
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  fresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 233607ee129dfa938fcf95a19fddee4aa19f514a
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: '17123666493'
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: 50067611055
+          path: dist
+      - name: Verify origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verify() {
+            gh attestation verify "dist/$1" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --predicate-type https://slsa.dev/provenance/v1 --bundle "dist/$2.attestation.json"
+          }
+          verify install.sh installer-scripts
+          verify release-manifest.json release-manifest
+          verify routegate-v0.2.0-linux-amd64.tar.gz release-bundles
+      - name: Fresh install, resume, client traffic and endpoint change
+        run: |
+          f=scripts/hybrid-disposable-installer-e2e.sh
+          sed -i 's/^version=ci-test$/version=v0.2.0/;39,45d;294s/ .$//;295d' "$f"
+          bash -n "$f"
+          bash "$f" dist
+      - name: Check database roles and default activation
+        run: |
+          sudo grep -Eq '^ROUTEGATE_DATABASE_MIGRATION_MODE="?external"?$' /etc/routegate/manager.env
+          test "$(sudo -u postgres psql -XAtd routegate -c "select count(*) from pg_roles where rolname='routegate_runtime' and rolcanlogin and not rolsuper and not rolcreaterole and not rolcreatedb and not rolbypassrls and oid<>(select datdba from pg_database where datname=current_database())")" = 1
+          test "$(sudo -u postgres psql -XAtd routegate -c 'select max(version) from public.schema_migrations')" = 000171_server_client_hostname
+          test "$(sudo -u postgres psql -XAtd routegate -c "select count(*) from pg_namespace where nspname='routegate_dispatch'")" = 0
+
+      - name: Check protected role provisioning and activation on installed Hybrid
+        run: |
+          sudo bash <<'EOS'
+          set -euo pipefail
+          umask 077
+          cd /opt/routegate-manager
+          m=/usr/local/bin/routegate-migrate
+          cfg=/etc/routegate/manager.env
+          url=https://routegate-hybrid-ci.invalid
+          export NO_PROXY=routegate-hybrid-ci.invalid
+          probe() {
+            curl -sS -o /dev/null --max-time 5 -w '%{http_code}' -X POST "$url/api/v1/credential-revocations"
+          }
+          restart() {
+            systemctl restart routegate-manager
+            for i in {1..30}; do
+              if curl -fs "$url/api/admin/health" >/dev/null; then return; fi
+              sleep 1
+            done
+            return 1
+          }
+          test "$(probe)" = 404
+          (
+            set -a
+            source "$cfg"
+            source /etc/routegate/migrator.env
+            "$m" --install-held-dispatch-schema
+          )
+          echo "Protected schema installed"
+          pw=$(openssl rand -hex 32)
+          for kind in exchange coordinator; do
+            secret=$pw
+            if [[ $kind == coordinator ]]; then secret=$(openssl rand -hex 32); fi
+            printf '%s\n' "$secret" | runuser -u postgres -- env -i PATH=/usr/bin:/bin \
+              'ROUTEGATE_MIGRATOR_DATABASE_URL=postgres:///routegate?host=/var/run/postgresql&user=postgres' \
+              "$m" "--create-held-$kind-role" "routegate_held_$kind" "--held-$kind-manager-role" routegate_runtime
+          done
+          echo "Separate logins provisioned"
+          test "$(runuser -u postgres -- psql -XAtd routegate -c "select has_schema_privilege('routegate_runtime','routegate_dispatch','usage')")" = f
+          cp "$cfg" /root/pre-exchange.env
+          printf 'ROUTEGATE_HELD_EXCHANGE_DATABASE_URL="postgres://routegate_held_exchange:%s@127.0.0.1:5432/routegate?sslmode=disable"\n' "$pw" >> "$cfg"
+          unset pw secret
+          restart
+          code=$(probe)
+          echo "Operator endpoint without authentication: $code"
+          test "$code" = 401
+          curl -fsS "$url/api/admin/health" >/dev/null
+          agent=/etc/routegate/agent.yaml
+          ! grep -Eq '^experimental_(credential_removal|runtime_mutation_fencing):' "$agent" || exit 1
+          printf '\nexperimental_runtime_mutation_fencing: true\nexperimental_credential_removal: true\n' >> "$agent"
+          systemctl restart routegate-agent
+          for i in {1..45}; do
+            if grep -Eq '"POST /api/v1/agent/credential-removals/claim HTTP/[^"]+" 200 ' /var/log/nginx/access.log; then break; fi
+            sleep 1
+          done
+          test "$(runuser -u postgres -- psql -XAtd routegate -c "select count(*) from agents where capabilities @> '{\"credentialRemovalV1\":true,\"runtimeMutationFencingV1\":true}'::jsonb")" = 1
+          echo "Manager recorded both Agent capabilities"
+          grep -Eq '"POST /api/v1/agent/credential-removals/claim HTTP/[^"]+" 200 ' /var/log/nginx/access.log
+          echo "Authenticated Agent claim via HTTPS succeeded"
+          systemctl is-active --quiet sing-box
+          cp /root/pre-exchange.env "$cfg"
+          restart
+          test "$(probe)" = 404
+          echo "Operator endpoint unavailable after disabling exchange; Manager healthy"
+          EOS
