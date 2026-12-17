@@ -94,6 +94,51 @@ A canonical RouteGate release manifest can describe multiple architectures. A ho
 
 This keeps the global release contract strict without requiring cross-architecture bundle downloads.
 
+## Repository transfer and historical installations
+
+The canonical GitHub repository is the original repository (numeric ID
+`1224779806`), not a newly created repository under the former owner.
+The following compatibility boundaries apply:
+
+| Historical installation | Release material | Upgrade boundary |
+| --- | --- | --- |
+| v0.1.0 and validation tags | Bundle and SHA-256 list; no published release attestations | No verified in-panel upgrade claim. Use a separately trusted administrative context once an eligible canonical release exists. |
+| v0.2.0-rc.1 and rc.2 | Manifest, bundles, checksums and historical release attestations | The installed verifier pins the former signer. A canonical release is not authorized by that old policy. |
+| Candidate with canonical signer policy | Canonical manifest and bundle attestations | The normal verified updater can be used after the applicable release and host acceptance gates pass. |
+
+The historical installer can resolve archived assets from the canonical
+repository via the explicit `ROUTEGATE_REPOSITORY=routegate/RouteGate`
+environment setting and an exact version. This is a download override only,
+not a new trust root or a supported in-place upgrade.
+
+For a legacy installation that cannot verify a canonical release, the
+administrator must establish a separate trusted local context independently
+of the candidate bundle: verify the source and exact revision of the
+canonical updater toolchain through a trusted channel, keep it under
+root-controlled paths, and establish the pinned verifier runtime using its
+existing reviewed installation procedure. Verify the canonical release
+manifest and exact platform archive with that independent toolchain before
+authorizing the existing role-aware transaction. The toolchain in the
+unverified candidate must never perform its own initial verification.
+Do not hand-edit an installed verifier, disable attestation checks, accept
+either signer indiscriminately, run the fresh installer over an existing host,
+or apply a transaction directly using an unauthenticated digest.
+
+Before the transaction, record the installed version, commit, schema,
+role and updater state; take a restorable backup and retain independent
+console access. Refuse ambiguous, partial or restricted credential-conversion
+states. After the transaction, confirm the platform and toolchain identity,
+Manager/Agent health, schema, existing VPN client connectivity and rollback
+behavior. After a successful rollback to a legacy verifier, use the same
+independently trusted administrative path for any retry.
+
+This is a release-blocking migration procedure under review, not permission
+to update a working host. An isolated end-to-end verification with a real
+historical installation and a canonically attested candidate remains required
+before claiming the transfer is safe for deployed installations. Existing
+tags, archived signatures and historical source are not rewritten. Do not
+depend on GitHub restoring redirects from a retired namespace.
+
 ## B2c1: trusted updater promotion
 
 The updater code inside a candidate bundle is not trusted merely because it is inside that bundle.

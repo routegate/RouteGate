@@ -531,7 +531,7 @@ jobs:
           sudo bash scripts/test-manager-migration-ownership.sh
           sudo bash scripts/test-manager-only-ops-recovery.sh
           bash scripts/test-agent-installer.sh
-          scripts/test-clean-vps-installer.sh
+          ROUTEGATE_TEST_HISTORICAL_RELEASES=1 bash scripts/test-clean-vps-installer.sh
           bash scripts/test-grafana-installer.sh
           sudo bash scripts/test-production-like-preflight.sh
           sudo bash scripts/test-production-like-update-manager.sh
@@ -540,7 +540,7 @@ jobs:
           bash scripts/test-update-bootstrap.sh
           bash scripts/test-update-core.sh
           bash scripts/test-update-role.sh
-          bash scripts/test-update-toolchain.sh
+          ROUTEGATE_TEST_HISTORICAL_RELEASES=1 bash scripts/test-update-toolchain.sh
           bash scripts/test-update-verified.sh
           python3 -m unittest scripts/test_maintenance_dispatch.py scripts/test_publish_bootstrap.py scripts/test_remote_node_vpn_e2e.py
           python3 -m unittest discover -s scripts -p test_production_like_frontend_static.py

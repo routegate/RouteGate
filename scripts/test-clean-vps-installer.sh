@@ -241,6 +241,40 @@ test_artifact_urls() {
     "constructs versioned release URLs" \
     "https://github.com/routegate/RouteGate/releases/download/v1.2.3/routegate-v1.2.3-linux-amd64.tar.gz|https://github.com/routegate/RouteGate/releases/download/v1.2.3/SHA256SUMS" \
     "$output"
+
+  if [[ ${ROUTEGATE_TEST_HISTORICAL_RELEASES:-0} == 1 ]]; then
+    local tag commit file arch expected source_file
+    for tag in rg101-validation-c69c02e rg102-validation-582b5f4 v0.1.0 v0.2.0-rc.1 v0.2.0-rc.2; do
+      case "$tag" in
+        rg101-validation-c69c02e) commit=ecaa42a9dd3af4427cef242307e89f1ded54773b ;;
+        rg102-validation-582b5f4) commit=f545ddd3ca615afb3db9b746ba000eedc4ca9ae2 ;;
+        v0.1.0) commit=407b08a9f357682ee3e70fe550a2e342017a33b5 ;;
+        v0.2.0-rc.1) commit=6a96c6b1a96d0f6ec64dd663c3cc681fd33317c7 ;;
+        v0.2.0-rc.2) commit=36a2b726574f2981b38e828119faa514182f9069 ;;
+      esac
+      assert_equal "historical tag $tag remains pinned" "$commit" "$(git -C "$ROOT_DIR" rev-parse "$tag^{commit}")"
+      for file in install.sh install-agent.sh; do
+        if [[ "$file" == install-agent.sh && "$tag" != v0.2.0-rc.* ]]; then
+          continue
+        fi
+        source_file="$TEST_TMP/historical-$tag-$file"
+        git -C "$ROOT_DIR" show "$commit:$file" >"$source_file" || return 1
+        for arch in amd64 arm64; do
+          expected="https://github.com/routegate/RouteGate/releases/download/$tag/routegate-$tag-linux-$arch.tar.gz|https://github.com/routegate/RouteGate/releases/download/$tag/SHA256SUMS"
+          # The pinned scripts guard main() when sourced. Only URL resolution
+          # runs here; curl must not be used for an explicit release version.
+          # shellcheck disable=SC2016
+          output=$(ROUTEGATE_REPOSITORY=routegate/RouteGate ROUTEGATE_VERSION="$tag" bash -c '
+            source "$1"
+            curl() { exit 97; }
+            resolve_release_version
+            artifact_urls "$ROUTEGATE_RESOLVED_VERSION" "$2" | paste -sd "|"
+          ' _ "$source_file" "$arch") || return 1
+          assert_equal "$tag $file $arch uses canonical download source" "$expected" "$output"
+        done
+      done
+    done
+  fi
 }
 
 test_archive_entry_policy() {

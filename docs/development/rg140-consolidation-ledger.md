@@ -34,6 +34,39 @@ historical entries describe the commits at which they were recorded.
   Keep publication and independent review pending.
 
 
+## Repository consolidation checkpoint — 17 December 2026
+
+The original repository ID is 1224779806. The separately created fork has
+no unique commits, tags, releases or workflow artifacts. The canonical
+module rename and build metadata compatibility passed all three
+[documentation](https://github.com/routegate/RouteGate/actions/runs/50141450023),
+[Workspace](https://github.com/routegate/RouteGate/actions/runs/50141450003)
+and [CI](https://github.com/routegate/RouteGate/actions/runs/50141450010) workflows
+at commit `1357d12c`. The current main and historical tags still have older
+download or signer identities; deleting the fork does not establish that
+historical installations can upgrade. See the
+[repository transfer and historical installation boundary](../architecture/verified-host-updates.md#repository-transfer-and-historical-installations).
+All ten published Linux archives (five historical tags, each amd64 and
+arm64) matched their published SHA-256 checksums. The six updater toolchain
+files in both architectures of rc.1 and rc.2 also matched the corresponding
+tag source byte-for-byte. The archived attestations name the former signer;
+inspection of certificate and subject metadata is not a full cryptographic
+attestation verification. Existing installer URL tests now cover all five
+pinned tags and the existing toolchain transaction test rehearses exact
+rollback from the canonical toolchain to each historical RC toolchain.
+
+The RG-102 validation archives both report embedded commit
+`731cc8e99f434ffcc240619d45707b5c61e8b09b`, whereas the tag resolves to
+`f545ddd3ca615afb3db9b746ba000eedc4ca9ae2`. This is a historical provenance
+discrepancy, not evidence by itself of tampering; that validation archive
+must not be treated as an approved upgrade source. Historical GitHub release
+descriptions also retain former-owner URLs outside the tracked documentation.
+No historical release metadata or assets have been changed.
+
+No release, tag rewrite, main change, host deployment or fork deletion is
+authorized by this checkpoint. The isolated legacy installation-to-canonical
+attestation migration remains a gate.
+
 ## Rollback consolidation checkpoint — 2 December 2026
 
 The generated bootstrap and real Reality traffic checks passed in [CI 3169](https://github.com/routegate/RouteGate/actions/runs/46859928375) on `63a0247f`. That run also verified schema 170 → 155 and snapshot recovery. The November audit below records the earlier state.

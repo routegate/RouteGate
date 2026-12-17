@@ -263,6 +263,37 @@ test_complete_round_trip() {
   assert_file_contains "$root/usr/local/lib/routegate/update/routegate-update-verified.sh" 'verified-old'
   assert_file_contains "$root/usr/local/lib/routegate/update/routegate-update-dispatch.py" 'old'
   RG_UPDATE_ROOT=""
+
+  if [[ ${ROUTEGATE_TEST_HISTORICAL_RELEASES:-0} == 1 ]]; then
+    # Exercise the actual published toolchain bytes in a disposable root.
+    # This tests promotion and rollback, not the authenticity of a release.
+    local commit file
+    for commit in 6a96c6b1a96d0f6ec64dd663c3cc681fd33317c7 36a2b726574f2981b38e828119faa514182f9069; do
+      root="$TMP_DIR/historical-root-$commit"
+      old_work="$TMP_DIR/historical-old-$commit"
+      new_work="$TMP_DIR/historical-new-$commit"
+      backup="$TMP_DIR/historical-backup-$commit"
+      mkdir -p "$root" "$old_work/tools" "$new_work/tools" "$backup"
+      while IFS= read -r file; do
+        git -C "$ROOT_DIR" show "$commit:scripts/$file" >"$old_work/tools/$file"
+        cp "$ROOT_DIR/scripts/$file" "$new_work/tools/$file"
+      done < <(rg_update_toolchain_files)
+      RG_UPDATE_ROOT=$root
+      rg_update_apply_toolchain "$old_work"
+      rg_update_validate_toolchain
+      rg_update_create_toolchain_backup "$backup"
+      rg_update_apply_toolchain "$new_work"
+      rg_update_validate_toolchain
+      assert_file_contains "$root/usr/local/lib/routegate/update/routegate-update-verified.sh" 'TRUST_REPOSITORY="routegate/RouteGate"'
+      rg_update_restore_toolchain_backup "$backup"
+      rg_update_validate_toolchain
+      while IFS= read -r file; do
+        cmp "$old_work/tools/$file" "$root/usr/local/lib/routegate/update/$file" || fail "historical rollback changed $file"
+      done < <(rg_update_toolchain_files)
+      printf 'Historical updater %s: promotion and exact rollback passed\n' "$commit"
+      RG_UPDATE_ROOT=""
+    done
+  fi
 }
 
 test_partial_and_unexpected_state_fail_closed() {
