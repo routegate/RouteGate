@@ -1,0 +1,36 @@
+name: Temporary RG-140 acceptance download
+on:
+  push:
+    branches: [temporary/rg140-install-20261218]
+    paths: [.github/workflows/temporary-rg140-install.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  copy-reviewed-artifact:
+    if: github.repository == 'routegate/RouteGate' && github.ref == 'refs/heads/temporary/rg140-install-20261218'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+      - name: Copy only the already verified acceptance artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact_id=17225000764
+          expected=f3b60b8590434335bc771ba7e1ccb9ab9e5ba723a0e550cbc01dff8cf214a42e
+          mkdir -p temporary-install
+          gh api "repos/routegate/RouteGate/actions/artifacts/${artifact_id}/zip" > temporary-install/routegate-v020-acceptance.zip
+          printf '%s  %s\n' "$expected" temporary-install/routegate-v020-acceptance.zip | sha256sum -c -
+          unzip -tq temporary-install/routegate-v020-acceptance.zip
+          work="$(mktemp -d)"
+          unzip -q temporary-install/routegate-v020-acceptance.zip -d "$work"
+          (cd "$work" && sha256sum -c INSTALLER_SHA256SUMS && sha256sum -c SHA256SUMS)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- temporary-install/routegate-v020-acceptance.zip
+          git commit -m "Temporary acceptance artifact; NO-GO, not a release"
+          git push origin HEAD:refs/heads/temporary/rg140-install-20261218
