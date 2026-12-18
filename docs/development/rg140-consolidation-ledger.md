@@ -177,8 +177,28 @@ The follow-up admission change uses the existing stage pin and stage
 admission lock to reject a different candidate while an earlier pin remains,
 before any new apply job or dispatch. Missing or empty safe pin state allows
 normal admission; unsafe state fails closed. No new updater, database
-schema or retry path is introduced. CI and signed rehearsal must validate
-the follow-up commit separately.
+schema or retry path is introduced. At
+`8079663450ad379897410764b425bbd0c9f6d363`,
+[CI](https://github.com/routegate/RouteGate/actions/runs/50280450308),
+[Workspace](https://github.com/routegate/RouteGate/actions/runs/50280450330),
+[Documentation](https://github.com/routegate/RouteGate/actions/runs/50280450256)
+and [signed rehearsal #41](https://github.com/routegate/RouteGate/actions/runs/50284129987)
+passed; the publication step was skipped. The browser terminal apply record
+again remained outcome unknown (lost response, not replayed).
+
+The exact-head [Backend tests](https://github.com/routegate/RouteGate/actions/runs/50280450308/job/155085118485)
+ran (not skipped) all four Manager/Agent Reality scenarios: normal delivery,
+result loss before and after commit, and restart failure. The logs confirm
+old streams were severed and the unaffected account retained access. The
+independent signer/Coordinator/exchange, rejection of unverified traffic
+proof, terminal rollback, concurrent confirmation and exact replay were
+exercised in disposable CI. This does not activate the protected exchange on
+ordinary installations. The follow-up test-only change reuses the installed
+Hybrid rehearsal to require absent operator and Agent removal routes (HTTP
+404 on the Manager loopback listener) and a fresh Agent heartbeat without
+the credential-removal capability, before and after canonical upgrade.
+It does not alter installer defaults or provision any new permission.
+The added Python regression passed locally; full runner validation is pending.
 
 External acceptance for #545 (independent exchange/Coordinator/Agent
 revocation with existing-session and unaffected-account evidence), #715

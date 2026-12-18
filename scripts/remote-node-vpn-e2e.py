@@ -143,7 +143,7 @@ class API:
         self.manager, self.token = manager, token
         self.opener = build_opener(ProxyHandler({}))
 
-    def call(self, method, path, body=None, expected=200):
+    def call(self, method, path, body=None, expected=200, *, decode_json=True):
         request = Request(self.manager + path,
                           data=None if body is None else json.dumps(body).encode(),
                           method=method, headers={"Authorization": "Bearer " + self.token,
@@ -156,7 +156,7 @@ class API:
         except (URLError, TimeoutError):
             raise RuntimeError("Runner-local Manager request failed") from None
         require(status == expected, f"API {method} returned HTTP {status}; expected {expected}")
-        return json.loads(raw) if raw else {}
+        return json.loads(raw) if raw and decode_json else {}
 
     def wait_job(self, path, expected="succeeded", timeout=240, phase="unspecified"):
         deadline = time.monotonic() + timeout
@@ -761,6 +761,41 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
           flush=True)
 
 
+def check_default_revocation_boundary(api, account_id, server_id):
+    """Verify ordinary installed Hybrid does not expose protected removal."""
+    # The operator is authenticated and the account exists. Use the existing
+    # loopback API rather than assuming a proxy 404 means the route is absent.
+    api.call("GET", "/api/v1/credential-revocations/accounts/" + account_id + "/status",
+             expected=404, decode_json=False)
+    # An empty claim with the operator bearer cannot authorize an Agent job.
+    # A mounted exchange must not be mistaken for an absent route.
+    api.call("POST", "/api/v1/agent/credential-removals/claim", {},
+             expected=404, decode_json=False)
+    def installed_agent():
+        agents = api.call("GET", "/api/v1/agents").get("items", [])
+        matches = [agent for agent in agents if agent.get("serverId") == server_id]
+        require(len(matches) == 1 and matches[0].get("lastSeenAt"),
+                "Cannot establish installed Agent capability boundary")
+        return matches[0]
+
+    previous = installed_agent()["lastSeenAt"]
+    deadline = time.monotonic() + 60
+    while True:
+        agent = installed_agent()
+        if agent["lastSeenAt"] != previous:
+            break
+        require(time.monotonic() < deadline, "No fresh installed Agent heartbeat for removal boundary")
+        time.sleep(1)
+    require(agent.get("status") == "online", "Installed Agent is not online")
+    capabilities = agent.get("capabilities")
+    require(isinstance(capabilities, dict) and capabilities.get("credentialRemovalV1", False) is False,
+            "Ordinary installed Agent advertises protected credential removal")
+    # Runtime mutation fencing alone may legitimately preserve an unresolved
+    # normal update lease; it is not the independent removal capability.
+    print("[hybrid-vpn-e2e] Default installation keeps protected removal routes and Agent capability disabled.",
+          flush=True)
+
+
 def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False, legacy_rc2=False, panel_upgrade=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
@@ -834,6 +869,8 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
                            {"displayName": "Reality E2E", "serverId": server}, expected=201)
         account_base = "/api/v1/vpn-accounts/" + account["id"]
         api.call("POST", account_base + "/activate", {})
+        if hybrid and not legacy_rc2:
+            check_default_revocation_boundary(api, account["id"], server)
         if legacy_rc2:
             preview = api.call("GET", account_base + "/client-connection", expected=200)
             require(isinstance(preview.get("vlessLink"), str) and preview["vlessLink"].startswith("vless://"),
@@ -908,6 +945,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
                     stream = start_reality_stream(update_stack, work, origin.server_port)
                     rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade,
                                            work, stream, legacy_rc2, panel_upgrade)
+                check_default_revocation_boundary(api, account["id"], server)
             if legacy_rc2:
                 # The canonical build must now refuse an active but unapplied
                 # account. Never fetch its subscription or print credentials.

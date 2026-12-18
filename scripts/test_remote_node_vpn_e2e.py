@@ -153,6 +153,45 @@ class VPNContinuationTests(unittest.TestCase):
         self.assertIn("explicitly isolated GitHub-hosted runner", result.stderr)
         self.assertNotIn("sudo", result.stderr)
 
+    def test_default_revocation_boundary_requires_absent_routes_and_disabled_capability(self):
+        api = unittest.mock.Mock()
+        ordinary_agent = {"serverId": "server", "status": "online", "lastSeenAt": "after",
+                          "capabilities": {"runtimeMutationFencingV1": True}}
+        earlier_agents = {"items": [{**ordinary_agent, "lastSeenAt": "before"}]}
+        api.call.side_effect = [{}, {}, earlier_agents, {"items": [ordinary_agent]}]
+        e2e.check_default_revocation_boundary(api, "account", "server")
+        self.assertEqual(api.call.call_args_list, [
+            unittest.mock.call("GET", "/api/v1/credential-revocations/accounts/account/status",
+                               expected=404, decode_json=False),
+            unittest.mock.call("POST", "/api/v1/agent/credential-removals/claim", {},
+                               expected=404, decode_json=False),
+            unittest.mock.call("GET", "/api/v1/agents"),
+            unittest.mock.call("GET", "/api/v1/agents"),
+        ])
+        for agents in ([], [ordinary_agent, ordinary_agent],
+                       [{**ordinary_agent, "status": "offline"}],
+                       [{**ordinary_agent, "capabilities": {"credentialRemovalV1": True}}],
+                       [{**ordinary_agent, "capabilities": None}]):
+            with self.subTest(agents=agents):
+                api.call.side_effect = [{}, {}, earlier_agents, {"items": agents}]
+                with self.assertRaises(RuntimeError):
+                    e2e.check_default_revocation_boundary(api, "account", "server")
+        api.call.side_effect = RuntimeError("API returned HTTP 403")
+        with self.assertRaises(RuntimeError):
+            e2e.check_default_revocation_boundary(api, "account", "server")
+
+    def test_api_status_only_accepts_plain_text_404_but_not_other_errors(self):
+        api = e2e.API("http://127.0.0.1:18080", "fixture")
+        for status in (404, 403):
+            error = e2e.HTTPError("http://127.0.0.1:18080/test", status, "fixture", {}, None)
+            with patch.object(error, "read", return_value=b"404 page not found"), \
+                    patch.object(api.opener, "open", side_effect=error):
+                if status == 404:
+                    self.assertEqual(api.call("GET", "/test", expected=404, decode_json=False), {})
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+                        api.call("GET", "/test", expected=404, decode_json=False)
+
     def test_job_failure_is_bounded_and_does_not_print_payload(self):
         api = e2e.API("http://127.0.0.1:18080", "private-token")
         with patch.object(api, "call", return_value={"status": "failed", "secret": "private-key"}):
