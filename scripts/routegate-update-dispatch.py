@@ -11,6 +11,8 @@ from pathlib import Path
 STAGING_ROOT = Path("/var/lib/routegate-manager/update-staging")
 VERIFIED_UPDATER = Path("/usr/local/lib/routegate/update/routegate-update-verified.sh")
 MAX_REQUEST_BYTES = 64
+# Shared host transaction contract (also consumed by the Agent worker).
+ROLLBACK_INCOMPLETE_EXIT = 75
 UUID4_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 BUNDLE_RE = re.compile(r"^routegate-[A-Za-z0-9][A-Za-z0-9._+-]*-linux-(?:amd64|arm64)\.tar\.gz$")
 FIXED_ASSETS = (
@@ -22,6 +24,10 @@ FIXED_ASSETS = (
 
 
 class DispatchError(Exception):
+    pass
+
+
+class DispatchOutcomeUnknown(DispatchError):
     pass
 
 
@@ -126,18 +132,23 @@ def apply_candidate(paths: tuple[Path, Path, Path, Path, Path]) -> None:
         "--bundle-attestation", str(bundle_attestation),
         "--role", "auto",
     ]
-    completed = subprocess.run(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-        close_fds=True,
-        env={
-            "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-            "RG_UPDATE_BACKUP_ROOT": "/var/lib/routegate-update-backups",
-        },
-    )
+    try:
+        completed = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            close_fds=True,
+            env={
+                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                "RG_UPDATE_BACKUP_ROOT": "/var/lib/routegate-update-backups",
+            },
+        )
+    except subprocess.SubprocessError as exc:
+        raise DispatchOutcomeUnknown("verified updater outcome is unknown") from exc
+    if completed.returncode < 0 or completed.returncode == ROLLBACK_INCOMPLETE_EXIT:
+        raise DispatchOutcomeUnknown("verified updater outcome is unknown")
     if completed.returncode != 0:
         reject("verified apply failed")
 
@@ -189,6 +200,13 @@ def main() -> int:
         job_id = read_request()
         paths = reconstruct_candidate(job_id)
         apply_candidate(paths)
+    except DispatchOutcomeUnknown:
+        # Keep the stage pin: the root transaction could not prove recovery.
+        # Older Managers already treat any response other than OK/ERR as
+        # unknown; the explicit token preserves that fail-closed behavior.
+        sys.stdout.write("UNK\n")
+        sys.stdout.flush()
+        return ROLLBACK_INCOMPLETE_EXIT
     except (DispatchError, KeyError, OSError, subprocess.SubprocessError):
         if job_id:
             release_apply_pin(job_id)

@@ -111,6 +111,27 @@ stubbed service commands passed; real nginx/systemd acceptance is pending.
 Publication remains tag-push-only; a manual rehearsal must not create or move
 a release or tag.
 
+[Manual run 39](https://github.com/routegate/RouteGate/actions/runs/50169361966)
+on `e52e4585ad117e8c11e414d5f9546f645c9f8119` passed both signed
+Hybrid paths, including strict post-update subscription headers on RC.2,
+exact nginx rollback, and uninterrupted established Reality traffic. The
+[ordinary CI](https://github.com/routegate/RouteGate/actions/runs/50169061702)
+passed all seven jobs after a retry of the isolated runner port-conflict
+failure. [Documentation](https://github.com/routegate/RouteGate/actions/runs/50169061693)
+and [Workspace Integration](https://github.com/routegate/RouteGate/actions/runs/50169061546)
+passed. These prove the signed **host** transaction; the full Manager-panel
+discovery/stage/confirmation/dispatch/restart path remains a separate gate.
+
+Reviewing that path exposed a specific divergence from the Agent worker:
+the Manager-facing dispatcher flattened reserved rollback-incomplete exit
+75 and signal termination into ordinary `ERR`. It now propagates explicit
+bounded `UNK` and keeps the existing stage pin, reusing Manager's existing
+unknown-outcome handling. Ordinary rejection and success remain unchanged.
+The existing Python dispatcher tests are now invoked by Installer CI; the Go
+response parser regression covers normal, unknown and malformed responses.
+Local Python regression passed; Go compiler validation is pending in CI.
+This checkpoint does not yet assert real Manager-panel acceptance.
+
 No release, tag rewrite, main change, host deployment or fork deletion is
 authorized by this checkpoint. The isolated legacy installation-to-canonical
 attestation migration remains a gate.

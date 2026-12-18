@@ -311,11 +311,17 @@ func (d unixApplyDispatcher) Apply(ctx context.Context, stageJobID string) error
 	if err != nil {
 		return fmt.Errorf("%w: read dispatch result: %v", errDispatchOutcomeUnknown, err)
 	}
+	return decodeApplyDispatchResponse(response)
+}
+
+func decodeApplyDispatchResponse(response []byte) error {
 	switch string(response) {
 	case "OK\n":
 		return nil
 	case "ERR\n":
 		return errDispatchRejected
+	case "UNK\n":
+		return errDispatchOutcomeUnknown
 	default:
 		return fmt.Errorf("%w: invalid bounded dispatch response", errDispatchOutcomeUnknown)
 	}

@@ -253,3 +253,23 @@ func TestDecodeApplyRequestRejectsUnknownFieldsAndNonV4UUID(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeApplyDispatchResponse(t *testing.T) {
+	for _, tc := range []struct {
+		response string
+		want     error
+	}{
+		{"OK\n", nil},
+		{"ERR\n", errDispatchRejected},
+		{"UNK\n", errDispatchOutcomeUnknown},
+		{"", errDispatchOutcomeUnknown},
+		{"OK\nx", errDispatchOutcomeUnknown},
+		{"ERR", errDispatchOutcomeUnknown},
+	} {
+		t.Run(tc.response, func(t *testing.T) {
+			if got := decodeApplyDispatchResponse([]byte(tc.response)); !errors.Is(got, tc.want) {
+				t.Fatalf("response %q: got %v, want %v", tc.response, got, tc.want)
+			}
+		})
+	}
+}
