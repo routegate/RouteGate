@@ -12,8 +12,8 @@ die() { log "ERROR: $*" >&2; exit 1; }
    $(lsb_release -rs) == 24.04 && $(dpkg --print-architecture) == amd64 ]] ||
   die "A dedicated Ubuntu 24.04 amd64 GitHub-hosted runner is required."
 [[ $# == 1 || ( $# == 2 && ${2:-} == --signed-upgrade ) ||
-   ( $# == 3 && ${2:-} == --signed-upgrade && ${3:-} == --legacy-rc2 ) ]] ||
-  die "Usage: ${0##*/} DIST [--signed-upgrade [--legacy-rc2]]"
+   ( $# == 3 && ${2:-} == --signed-upgrade && ( ${3:-} == --legacy-rc2 || ${3:-} == --panel-upgrade ) ) ]] ||
+  die "Usage: ${0##*/} DIST [--signed-upgrade [--legacy-rc2|--panel-upgrade]]"
 upgrade_options=("${@:2}")
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -25,6 +25,7 @@ email=routegate-ci@example.invalid
 version=ci-test
 legacy_commit=36a2b726574f2981b38e828119faa514182f9069
 if [[ ${3:-} == --legacy-rc2 ]]; then version=v0.2.0-rc.2; fi
+if [[ ${3:-} == --panel-upgrade ]]; then version=v0.2.0-rc.999; fi
 bundle_name="routegate-${version}-linux-amd64.tar.gz"
 state=/etc/routegate/install-state.env
 secrets=/var/lib/routegate-installer/secrets.env
@@ -177,7 +178,7 @@ show_failed_stage() {
   sed -nE 's/.*(Installation stopped at stage |ERROR at stage )([a-z_]+)[,:].*/[hybrid-install] Installer failed at stage \2/p' "$1"
 }
 
-if [[ "$version" == ci-test ]]; then
+if [[ "$version" != v0.2.0-rc.2 ]]; then
   log "Checking rejection of a bad checksum before APT or service changes."
   package_sha=$(sha256sum /var/lib/dpkg/status)
   printf '%064d  %s\n' 0 "$bundle_name" >"$work/wrong-checksum"
@@ -209,7 +210,7 @@ grep -Fq 'Installation stopped at stage nginx_tls' "$work/rejected-acme" ||
 [[ ! -e "$work/fail-acme-once" ]] || die "Test certificate provider did not run."
 sudo -n grep -Fxq 'STATUS=installing' "$state"
 sudo -n grep -Fxq "VERSION=$version" "$state"
-if [[ "$version" == ci-test ]]; then sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"; fi
+if [[ "$version" != v0.2.0-rc.2 ]]; then sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"; fi
 [[ $(sudo -n stat -c '%u:%a' "$secrets") == 0:600 ]] || die "Installer secrets are not root-only."
 for service in postgresql routegate-manager nginx; do
   systemctl is-active --quiet "$service" || die "$service did not start before certificate issuance."
@@ -222,7 +223,7 @@ if ! run_installer "$dist/$bundle_name" "$dist/SHA256SUMS" "$work/install"; then
   die "Resume failed."
 fi
 sudo -n grep -Fxq 'STATUS=complete' "$state"
-if [[ "$version" == ci-test ]]; then sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"; fi
+if [[ "$version" != v0.2.0-rc.2 ]]; then sudo -n grep -Fxq "BUNDLE_SHA256=$bundle_sha" "$state"; fi
 sudo -n test -x /usr/local/sbin/routegate-update
 [[ $(sudo -n stat -c '%u:%a' "$credentials") == 0:600 ]] || die "First-access recovery file is not root-only."
 [[ $(sudo -n sed -n 's/^Bootstrap password: //p' "$credentials" | sha256sum) == "$bootstrap_sha" ]] ||
@@ -244,7 +245,7 @@ api_post() {
 log "Completing administrator setup through the installed HTTPS site."
 https /api/admin/health >/dev/null
 https /setup >"$work/setup.html"
-if [[ "$version" == ci-test ]]; then
+if [[ "$version" != v0.2.0-rc.2 ]]; then
   grep -Fq 'data-theme="dark"' "$work/setup.html" || die "Installed workspace is missing its dark theme."
 else
   grep -Fq '<div id="root"></div>' "$work/setup.html" || die "Historical setup page is missing its application root."
@@ -325,11 +326,15 @@ if [[ "$version" == v0.2.0-rc.2 ]]; then
   )
 fi
 
+panel_env=()
+if [[ ${3:-} == --panel-upgrade ]]; then
+  panel_env=("ROUTEGATE_PANEL_NODE=$(command -v node)" "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/routegate-panel-browsers")
+fi
 log "Checking subscriptions and real VLESS traffic on the installed Hybrid."
 server_id=$(sudo -n sed -n 's/^server_id: *"\([^"]*\)".*$/\1/p' "$agent_config")
 [[ "$server_id" =~ ^[a-f0-9-]{36}$ ]] || die "Installed Agent did not persist a server ID."
 printf '%s\n' "$server_id" >"$work/server.id"
 sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted ROUTEGATE_E2E_ISOLATED=1 \
-  PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/remote-node-vpn-e2e.py" \
+  "${panel_env[@]}" PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/remote-node-vpn-e2e.py" \
   --work-dir "$work" --manager http://127.0.0.1:8080 --hybrid \
   --upgrade-dir "$upgrade_dist" "${upgrade_options[@]}"

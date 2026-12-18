@@ -132,6 +132,28 @@ response parser regression covers normal, unknown and malformed responses.
 Local Python regression passed; Go compiler validation is pending in CI.
 This checkpoint does not yet assert real Manager-panel acceptance.
 
+[CI](https://github.com/routegate/RouteGate/actions/runs/50250278291),
+[Workspace](https://github.com/routegate/RouteGate/actions/runs/50250278084)
+and [Documentation](https://github.com/routegate/RouteGate/actions/runs/50250277696)
+passed on `1763b85c134e7fa9aadc52fe87bfa587fada8f9e`.
+The next manual release rehearsal replaces only the synthetic ci-test
+baseline with a comparable, **unpublished and unsigned** test RC
+(`v0.2.0-rc.999`). A test-only transport is copied into that baseline
+after the real candidate has been built, signed and uploaded; the fixed
+discovery and asset URLs map to a runner-local HTTP fixture serving the
+exact candidate bytes. No production verifier, repository identity,
+signer policy, dispatch socket, UI request or update transaction is mocked.
+The historical RC.2 signed scenario remains unchanged. The synthetic
+scenario first rehearses root rollback as before, then uses a real browser
+on the installed Settings UI to discover, stage, cancel confirmation once,
+confirm exactly once and check the reconnected version. It reads the
+persisted job chain and waits for the root transaction's lock and stage
+pin to be released, then rechecks the exact build/schema, subscriptions
+and real VPN stream. A lost Manager response may remain explicitly unknown;
+the test does not turn that record into a success. Local fixture and syntax
+tests are not equivalent to actual runner acceptance; the new signed
+manual rehearsal is pending.
+
 No release, tag rewrite, main change, host deployment or fork deletion is
 authorized by this checkpoint. The isolated legacy installation-to-canonical
 attestation migration remains a gate.

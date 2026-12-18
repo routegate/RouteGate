@@ -2,9 +2,13 @@ import base64
 import copy
 from email.message import Message
 import importlib.util
+import http.client
+import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -87,6 +91,51 @@ class VPNContinuationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Legacy verifier did not reject"):
                 e2e.rehearse_hybrid_update(api, Path("/unused"), 1, {}, "", True, Path("/unused"), (), True)
             rollback.assert_not_called()
+
+    def test_panel_fixture_serves_only_exact_release_metadata_and_assets(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            for name in e2e.PANEL_ASSETS:
+                (folder / name).write_bytes(name.encode())
+            observed = []
+            fixture = e2e.ThreadingHTTPServer(("127.0.0.1", 0), e2e.panel_release_handler(folder, observed))
+            worker = threading.Thread(target=fixture.serve_forever, daemon=True)
+            worker.start()
+            try:
+                def get(host, path):
+                    conn = http.client.HTTPConnection("127.0.0.1", fixture.server_port, timeout=5)
+                    try:
+                        conn.request("GET", path, headers={"Host": host})
+                        response = conn.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        conn.close()
+
+                latest = "/repos/routegate/RouteGate/releases/latest"
+                status, data = get("api.github.com", latest)
+                self.assertEqual(status, 200)
+                release = json.loads(data)
+                self.assertEqual(release["tag_name"], "v0.2.0")
+                self.assertFalse(release["draft"] or release["prerelease"])
+                self.assertEqual({a["name"]: a["size"] for a in release["assets"]},
+                                 {name: len(name) for name in e2e.PANEL_ASSETS})
+                prefix = "/routegate/RouteGate/releases/download/v0.2.0/"
+                for name in e2e.PANEL_ASSETS:
+                    self.assertEqual(get("github.com", prefix + name), (200, name.encode()))
+                for host, path in (("github.com", latest), ("api.github.com", prefix + "SHA256SUMS"),
+                                   ("github.com", prefix + "../secret"), ("github.com", prefix + "test"),
+                                   ("other.example", prefix + "SHA256SUMS")):
+                    self.assertEqual(get(host, path)[0], 404)
+                self.assertEqual(observed, ["discovery", *e2e.PANEL_ASSETS])
+            finally:
+                fixture.shutdown()
+                fixture.server_close()
+                worker.join(timeout=5)
+
+    def test_panel_rehearsal_requires_signed_synthetic_hybrid(self):
+        with patch.dict(os.environ, ENV, clear=True), patch.object(e2e.os, "geteuid", return_value=0):
+            with self.assertRaisesRegex(RuntimeError, "Panel acceptance requires"):
+                e2e.exercise(Path("/unused"), "http://127.0.0.1:8080", hybrid=True, panel_upgrade=True)
 
     def test_external_or_ambiguous_manager_is_rejected(self):
         with patch.dict(os.environ, ENV, clear=True):

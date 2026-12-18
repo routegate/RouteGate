@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import threading
 import time
@@ -560,10 +561,118 @@ def check_hybrid_continuity(before_runtime, before_config, origin_port, subscrip
     traffic(origin_port)
 
 
+PANEL_ASSETS = ("release-manifest.json", "release-manifest.attestation.json", "SHA256SUMS",
+                "release-bundles.attestation.json", "routegate-v0.2.0-linux-amd64.tar.gz")
+
+
+def panel_release_handler(upgrade_dir, observed):
+    """Only serve the exact signed workflow artifacts, never a caller path."""
+    prefix = "/routegate/RouteGate/releases/download/v0.2.0/"
+    assets = {prefix + name: upgrade_dir / name for name in PANEL_ASSETS}
+    metadata = json.dumps({
+        "tag_name": "v0.2.0", "draft": False, "prerelease": False,
+        "published_at": "2026-01-01T00:00:00Z",
+        "assets": [{"name": name, "size": (upgrade_dir / name).stat().st_size} for name in PANEL_ASSETS],
+    }).encode()
+
+    class ReleaseFixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.headers.get("Host") == "api.github.com" and self.path == "/repos/routegate/RouteGate/releases/latest":
+                observed.append("discovery")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(metadata)))
+                self.end_headers()
+                self.wfile.write(metadata)
+            elif self.headers.get("Host") == "github.com" and self.path in assets:
+                asset = assets[self.path]
+                observed.append(asset.name)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(asset.stat().st_size))
+                self.end_headers()
+                with asset.open("rb") as source:
+                    shutil.copyfileobj(source, self.wfile)
+            else:
+                self.send_error(404)
+
+    return ReleaseFixture
+
+
+def rehearse_panel_apply(api, upgrade_dir, manifest, work):
+    base = "/api/v1/system/update-jobs"
+    require(api.call("GET", base)["items"] == [], "Panel baseline already has update jobs")
+    observed = []
+    # The unsigned synthetic RC alone contains the test transport. The real
+    # candidate and both real attestation verifiers have no fixture transport.
+    with ExitStack() as stack:
+        fixture = ThreadingHTTPServer(("127.0.0.1", 17890), panel_release_handler(upgrade_dir, observed))
+        stack.callback(fixture.server_close)
+        thread = threading.Thread(target=fixture.serve_forever, daemon=True)
+        thread.start()
+        stack.callback(fixture.shutdown)
+        node = os.environ.get("ROUTEGATE_PANEL_NODE", "")
+        require(node.startswith("/") and Path(node).is_file(), "Missing disposable browser Node runtime")
+        browser = Path(__file__).resolve().parents[1] / "frontend/scripts/hybrid-update.browser.mjs"
+        try:
+            run(node, str(browser), str(work), timeout=600)
+        except RuntimeError:
+            phase_file = work / "panel-phase"
+            phase = phase_file.read_text() if phase_file.exists() else ""
+            if phase not in {"browser_launch", "settings", "discovery", "stage", "confirmation", "apply", "reconnected"}:
+                phase = "unclassified"
+            raise RuntimeError(f"Real Settings browser failed (phase={phase}; private diagnostics suppressed)") from None
+        print("[panel-rehearsal] Settings discovered, staged and confirmed exactly one update.", flush=True)
+        require(sorted(observed) == sorted(("discovery", *PANEL_ASSETS)),
+                "Manager did not discover and download the exact signed asset set once")
+
+    # Wait until the root dispatcher has finished; Manager may be running
+    # before the privileged transaction releases its lock and its stage pin.
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        jobs = api.call("GET", base)["items"]
+        require(len(jobs) == 4 and {job["operation"] for job in jobs} == {"preflight", "discovery", "stage", "apply"},
+                "Panel did not persist exactly one job per update step")
+        by_op = {job["operation"]: job for job in jobs}
+        stage, apply = by_op["stage"], by_op["apply"]
+        require(all(by_op[op]["status"] == "succeeded" for op in ("preflight", "discovery", "stage")),
+                "Panel did not persist successful preflight, discovery and staging")
+        result = stage["resultPayload"]
+        require(result["verifiedCommit"] == manifest["commit"] and result["verifiedVersion"] == manifest["version"]
+                and result["expectedMigration"] == manifest["database"]["expectedMigration"]
+                and result["provenanceStatus"] == "verified",
+                "The stage job did not retain the verified release descriptor")
+        require(apply["requestPayload"]["stageJobId"] == stage["id"]
+                and stage["requestPayload"]["discoveryJobId"] == by_op["discovery"]["id"],
+                "Persisted update jobs are not linked to the verified discovery and stage")
+        require(result["artifact"]["sha256"] == next(
+            artifact["sha256"] for artifact in manifest["artifacts"] if artifact["name"] == PANEL_ASSETS[-1]),
+            "Persisted staged digest does not match the signed manifest")
+        pin = Path("/var/lib/routegate-manager/update-staging/.apply-pins") / stage["id"]
+        unlocked = subprocess.run(["flock", "-n", "/run/lock/routegate-update.lock", "true"],
+                                  capture_output=True, check=False).returncode == 0
+        if not pin.exists() and unlocked and apply["status"] in ("succeeded", "failed"):
+            require(apply["status"] == "succeeded" or apply.get("errorCode") == "apply_outcome_unknown",
+                    "Panel apply persisted a definite failure")
+            if apply["status"] == "succeeded":
+                require(apply["resultPayload"]["verifiedCommit"] == manifest["commit"]
+                        and apply["resultPayload"]["stageJobId"] == stage["id"],
+                        "Successful apply record does not match the verified stage")
+            print("[panel-rehearsal] Verified stage and one terminal apply record survived Manager restart; "
+                  + ("transaction success acknowledged." if apply["status"] == "succeeded"
+                     else "lost response recorded as outcome unknown, not replayed."), flush=True)
+            return
+        time.sleep(2)
+    raise RuntimeError("Panel apply did not finish with a released host lock and stage pin")
+
+
 def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, signed_upgrade, work, stream,
-                            legacy_rc2=False):
+                            legacy_rc2=False, panel_upgrade=False):
     original = api.call("GET", "/api/v1/system/version")
-    baseline = "v0.2.0-rc.2" if legacy_rc2 else "ci-test"
+    baseline = "v0.2.0-rc.2" if legacy_rc2 else ("v0.2.0-rc.999" if panel_upgrade else "ci-test")
     require(original["manager"]["version"] == baseline, "Hybrid upgrade started from an unexpected version")
     if legacy_rc2:
         require(original["manager"]["gitCommit"] == "36a2b726574f2981b38e828119faa514182f9069"
@@ -627,8 +736,12 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
     print("[hybrid-vpn-e2e] Rollback restored the database, platform files, services, subscriptions and VPN traffic.",
           flush=True)
 
-    print(f"[hybrid-vpn-e2e] Applying {target} with the installed updater after rollback.", flush=True)
-    run(*updater, timeout=timeout)
+    if panel_upgrade:
+        print("[hybrid-vpn-e2e] Applying the signed candidate via the real Settings UI after rollback.", flush=True)
+        rehearse_panel_apply(api, upgrade_dir, manifest, work)
+    else:
+        print(f"[hybrid-vpn-e2e] Applying {target} with the installed updater after rollback.", flush=True)
+        run(*updater, timeout=timeout)
     require_stream_progress(*stream)
     installed = api.call("GET", "/api/v1/system/version")
     require(installed["manager"]["version"] == manifest["version"]
@@ -648,12 +761,14 @@ def rehearse_hybrid_update(api, upgrade_dir, origin_port, subscriptions, link, s
           flush=True)
 
 
-def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False, legacy_rc2=False):
+def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False, legacy_rc2=False, panel_upgrade=False):
     isolated(manager)
     require(os.geteuid() == 0, "The isolated continuation requires root")
     require(upgrade_dir is None or hybrid, "The upgrade rehearsal requires the isolated Hybrid")
     require(not signed_upgrade or upgrade_dir is not None, "The signed upgrade requires a candidate directory")
     require(not legacy_rc2 or (signed_upgrade and hybrid), "Legacy RC.2 requires the signed Hybrid rehearsal")
+    require(not panel_upgrade or (signed_upgrade and hybrid and not legacy_rc2),
+            "Panel acceptance requires the signed synthetic Hybrid rehearsal")
     os.umask(0o077)
     if hybrid:
         require(work.parent == Path("/home/runner/work/_temp")
@@ -792,7 +907,7 @@ def exercise(work, manager, hybrid=False, upgrade_dir=None, signed_upgrade=False
                 with ExitStack() as update_stack:
                     stream = start_reality_stream(update_stack, work, origin.server_port)
                     rehearse_hybrid_update(api, upgrade_dir, origin.server_port, subscriptions, link, signed_upgrade,
-                                           work, stream, legacy_rc2)
+                                           work, stream, legacy_rc2, panel_upgrade)
             if legacy_rc2:
                 # The canonical build must now refuse an active but unapplied
                 # account. Never fetch its subscription or print credentials.
@@ -840,9 +955,10 @@ if __name__ == "__main__":
     parser.add_argument("--upgrade-dir", type=Path)
     parser.add_argument("--signed-upgrade", action="store_true")
     parser.add_argument("--legacy-rc2", action="store_true")
+    parser.add_argument("--panel-upgrade", action="store_true")
     args = parser.parse_args()
     try:
-        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir, args.signed_upgrade, args.legacy_rc2)
+        exercise(args.work_dir, args.manager, args.hybrid, args.upgrade_dir, args.signed_upgrade, args.legacy_rc2, args.panel_upgrade)
     except Exception as error:
         # Never interpolate arbitrary API/subprocess errors that may hold keys.
         print("[remote-vpn-e2e] FAILED: " + (str(error) if isinstance(error, RuntimeError)
