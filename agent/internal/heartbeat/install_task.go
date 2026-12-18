@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/tasks"
-	"github.com/ikaevus/routegate/agent/internal/vpncoreinstall"
+	"github.com/routegate/routegate/agent/internal/tasks"
+	"github.com/routegate/routegate/agent/internal/vpncoreinstall"
 )
 
 const installedServiceEnableTimeout = 10 * time.Second

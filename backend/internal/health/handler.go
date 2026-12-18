@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 type Handler struct {

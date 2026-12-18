@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const agentInstallerBaseURL = "https://raw.githubusercontent.com/ikaevus/RouteGate"
+const agentInstallerBaseURL = "https://raw.githubusercontent.com/routegate/RouteGate"
 
 var (
 	fullGitSHAPattern     = regexp.MustCompile(`^[a-f0-9]{40}$`)

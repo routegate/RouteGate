@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 const (
@@ -123,6 +123,19 @@ func (h *ApplyHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteJSON(w, http.StatusConflict, httpx.Error("stage_job_not_applicable", "The stage job does not describe an applicable verified update."))
 		return
+	}
+
+	// The Manager may have restarted while an earlier root dispatcher was
+	// still running. Reuse its existing stage pin as a cross-stage fence.
+	if h.pinner != nil {
+		if err := h.pinner.CheckAdmission(); errors.Is(err, ErrStageCandidatePinned) {
+			httpx.WriteJSON(w, http.StatusConflict, httpx.Error("apply_previous_outcome_unresolved", "A previous update is still running or its recovery is unresolved. Verify the host outcome before attempting another update."))
+			return
+		} else if err != nil {
+			h.logError("inspect earlier update apply pins", err)
+			httpx.WriteJSON(w, http.StatusInternalServerError, httpx.Error("apply_admission_failed", "Unable to establish that no prior update is unresolved."))
+			return
+		}
 	}
 
 	job, err := h.repo.CreateApply(executionCtx, user.ID, request.StageJobID)
@@ -311,11 +324,17 @@ func (d unixApplyDispatcher) Apply(ctx context.Context, stageJobID string) error
 	if err != nil {
 		return fmt.Errorf("%w: read dispatch result: %v", errDispatchOutcomeUnknown, err)
 	}
+	return decodeApplyDispatchResponse(response)
+}
+
+func decodeApplyDispatchResponse(response []byte) error {
 	switch string(response) {
 	case "OK\n":
 		return nil
 	case "ERR\n":
 		return errDispatchRejected
+	case "UNK\n":
+		return errDispatchOutcomeUnknown
 	default:
 		return fmt.Errorf("%w: invalid bounded dispatch response", errDispatchOutcomeUnknown)
 	}

@@ -16,8 +16,8 @@ func TestCurrentUsesDevelopmentDefaults(t *testing.T) {
 	if info.AgentProtocolVersion != 1 || info.MinimumAgentProtocolVersion != 1 {
 		t.Fatalf("unexpected protocol defaults: %+v", info)
 	}
-	if ExpectedDatabaseSchemaVersion != 160 {
-		t.Fatalf("schema version = %d, want 160", info.ExpectedDatabaseSchemaVersion)
+	if info.ExpectedDatabaseSchemaVersion != ExpectedDatabaseSchemaVersion {
+		t.Fatalf("schema version = %d, want %d", info.ExpectedDatabaseSchemaVersion, ExpectedDatabaseSchemaVersion)
 	}
 	if info.AutomaticUpdatesSupported {
 		t.Fatal("automatic updates must remain disabled for the MVP")
@@ -49,5 +49,21 @@ func TestExpectedDatabaseSchemaVersionMatchesLatestMigration(t *testing.T) {
 	}
 	if ExpectedDatabaseSchemaVersion != latest {
 		t.Fatalf("expected database schema version=%d, latest migration=%d", ExpectedDatabaseSchemaVersion, latest)
+	}
+}
+
+func TestReleaseMetadata(t *testing.T) {
+	original := Version
+	defer func() { Version = original }()
+	for _, tc := range []struct{ version, channel, ui string }{
+		{"v0.2.0", "stable", "v0.2.0"},
+		{"v0.2.0-rc.4", "rc", "v0.2.0-rc.4"},
+		{"ci-test", "development", "dev"},
+	} {
+		Version = tc.version
+		info := Current()
+		if info.UpdateChannel != tc.channel || info.WebUIVersion != tc.ui || info.RecommendedAgentVersion != tc.ui || info.AutomaticUpdatesSupported {
+			t.Fatalf("unexpected metadata: %+v", info)
+		}
 	}
 }

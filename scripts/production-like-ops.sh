@@ -411,7 +411,6 @@ validate_platform() {
 
 start_manager_only() {
   # A strict, idempotent Manager-only recovery. No Agent, nginx or VPN restart.
-  # Production-like workflow already holds the host deployment flock.
   local unit=routegate-manager.service load_state http_status
   load_state=$(systemctl show --property=LoadState --value "$unit" 2>/dev/null || true)
   [[ "$load_state" == loaded ]] || die "Manager unit is missing or not loaded"
@@ -561,8 +560,22 @@ renew_certificate() {
   log "certificate-renewal=passed"
 }
 
+# This script is copied to the host on its own. Keep fd 8 for the entire
+# direct mutation, including validation and any config restoration.
+acquire_runtime_update_lock() {
+  exec 8>>"${RG_UPDATE_LOCK_FILE:-/run/lock/routegate-update.lock}"
+  flock -n 8 || die "host update lock unavailable"
+}
+
 main() {
   require_root
+  case "$OPERATION" in
+    start-manager-only|restart-sing-box|restart-wireguard|restart-hysteria2|restart-mtproto|reconcile-mtproto-port-conflict)
+      acquire_runtime_update_lock
+      ;;
+  esac
+
+  # Control-plane restart and certificate renewal acquire the lock in recovery.
   case "$OPERATION" in
     diagnose)
       diagnose

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 // TestShouldStashDeviceAccessDecidesReplayStashing is the item-3 regression

@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 const portalAccessPermission = "portal:access"

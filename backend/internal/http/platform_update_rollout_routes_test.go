@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/config"
 )
 
 func TestPlatformUpdateRolloutRoutesRequireExactPermissions(t *testing.T) {
@@ -59,7 +59,7 @@ func TestPlatformUpdateRolloutRoutesRequireExactPermissions(t *testing.T) {
 
 func TestPlatformUpdateRolloutRoutesUseCoreMiddlewareChain(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := NewRouter(config.Config{}, logger, nil)
+	handler := NewRouter(config.Config{}, logger, nil, nil)
 
 	unauthenticated := httptest.NewRequest(stdhttp.MethodPost, "/api/v1/platform-update-rollouts", nil)
 	response := httptest.NewRecorder()

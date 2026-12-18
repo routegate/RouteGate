@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/servers"
+	"github.com/routegate/routegate/backend/internal/servers"
 )
 
 var ErrPublicIPRequired = errors.New("server public IP is required for automatic geolocation")

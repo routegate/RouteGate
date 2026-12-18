@@ -16,6 +16,7 @@
 }
 
 .server-deployment-help { margin-bottom: 16px; }
+.form-content-flow > .server-deployment-help { margin-block: 0; }
 .server-deployment-help summary, .server-deployment-job summary { cursor: pointer; }
 .server-config-workspace { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); gap: 20px; align-items: start; }
 .server-config-list { display: grid; gap: 8px; max-height: 560px; overflow-y: auto; padding: 4px; }
@@ -24,9 +25,8 @@
 .server-config-choice:focus-visible, .server-deployment-job summary:focus-visible, .server-deployment-help summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 .server-config-choice-date { flex-basis: 100%; font-size: 12px; opacity: .8; }
 .server-config-detail { min-width: 0; padding: 16px; border: 1px solid var(--border-color, #64748b); border-radius: 12px; }
-.server-config-detail h3 { margin: 0 0 12px; }
 .server-config-detail .timestamp-stack { flex-direction: row; flex-wrap: wrap; }
-.server-config-metadata { display: grid; gap: 12px; margin-block: 20px; }
+.server-config-metadata { display: grid; gap: 12px; margin-block: 0; }
 .server-config-metadata dt { font-size: 12px; opacity: .8; }
 .server-config-metadata dd { margin: 4px 0 0; overflow-wrap: anywhere; }
 .server-config-detail .table-actions { flex-wrap: wrap; }

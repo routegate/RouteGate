@@ -19,9 +19,9 @@ the workflow's typed `workflow_dispatch` choice.
 
 ### Repository transfer identity
 
-After moving from `ikaevus/RouteGate` to the `routegate/RouteGate` GitHub
-organization, `github.repository_owner` is `routegate` but issue #268 was
-created by the original maintainer. The GitHub Actions job now pins the
+After the repository transfer to the RouteGate GitHub organization,
+`github.repository_owner` is `routegate` but issue #268 was created by the
+original maintainer. The GitHub Actions job now pins the
 **immutable** repository ID `1224779806` and original issue creator ID
 `62504580`, in addition to the full `routegate/RouteGate` repository path,
 exact issue number and title. No arbitrary issue author or triggering actor is
@@ -31,9 +31,11 @@ lock remain unchanged. Only the fixed read-only `traffic-inspect` operation
 is added to the bridge.
 
 The static gate is checked by `scripts/test_ops_bridge_identity.py` in CI.
-This ownership fix does **not** change the unrelated, previously pinned
-`routegate-update-verified.sh` attestation trust roots; those require a
-separate provenance review before any verified host-update migration.
+The operations bridge identity check is separate from the host updater
+attestation policy. The candidate updater pins the canonical repository and
+its release workflow; see [Verified host updates](../architecture/verified-host-updates.md).
+Older installed updaters must be migrated through a reviewed, verified path
+before retiring the previous repository namespace.
 
 Supported requests:
 

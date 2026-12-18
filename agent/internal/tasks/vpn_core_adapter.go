@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/ikaevus/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/platform"
 )
 
 // VPNCoreAdapter owns the VPN Core-specific parts of the Agent apply
@@ -172,6 +172,21 @@ func (a singBoxVLESSAdapter) IsActive(ctx context.Context) (ServiceResult, error
 
 func (a singBoxVLESSAdapter) IsEnabled(ctx context.Context) (ServiceResult, error) {
 	return a.service.IsEnabled(ctx)
+}
+
+func (a singBoxVLESSAdapter) ObserveGeneration(ctx context.Context, activePath string) (RuntimeGeneration, error) {
+	generation, err := a.service.ObserveGeneration(ctx)
+	if err != nil {
+		return RuntimeGeneration{}, ErrCredentialRemoval
+	}
+	if err := verifyRemovalProcessSource(generation.PID, a.validator.binary, activePath); err != nil {
+		return RuntimeGeneration{}, ErrCredentialRemoval
+	}
+	stable, err := a.service.ObserveGeneration(ctx)
+	if err != nil || stable != generation {
+		return RuntimeGeneration{}, ErrCredentialRemoval
+	}
+	return generation, nil
 }
 
 func (a singBoxVLESSAdapter) ExecuteServiceTask(ctx context.Context, task ConfigTask) (ServiceTaskReport, error) {

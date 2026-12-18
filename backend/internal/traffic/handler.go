@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 type repository interface {

@@ -178,6 +178,8 @@ export interface Server {
   provider?: string | null;
   publicIp?: string | null;
   privateIp?: string | null;
+  clientHostname?: string | null;
+  hostname?: string | null;
   status: string;
   createdAt: string;
   updatedAt: string;
@@ -204,6 +206,7 @@ export interface UpdateServerRequest {
   location?: string;
   provider?: string;
   publicIp?: string;
+  clientHostname?: string;
 }
 
 export function getServers(): Promise<ListServersResponse> {

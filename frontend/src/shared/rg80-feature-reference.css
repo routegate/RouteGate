@@ -264,7 +264,7 @@
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: var(--rg-space-control, 8px);
   justify-content: flex-end;
 }
 
@@ -312,7 +312,7 @@
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--rg-space-control, 8px);
 }
 
 .empty-state-with-action {

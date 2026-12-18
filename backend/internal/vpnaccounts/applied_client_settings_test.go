@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 const appliedTestUUID = "11111111-1111-4111-8111-111111111111"

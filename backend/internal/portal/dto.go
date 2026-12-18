@@ -1,6 +1,6 @@
 package portal
 
-import "github.com/ikaevus/routegate/backend/internal/auth"
+import "github.com/routegate/routegate/backend/internal/auth"
 
 type MeResponse struct {
 	User PortalUser `json:"user"`

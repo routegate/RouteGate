@@ -62,3 +62,33 @@ func TestStageCandidatePinRejectsUnsafePinFile(t *testing.T) {
 		t.Fatal("unsafe pin file was accepted")
 	}
 }
+
+func TestStageApplyAdmissionFailsClosedOnUnsafePinRootAndUnexpectedEntry(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pinner := newStageApplyPinner(root)
+	if err := pinner.CheckAdmission(); err != nil {
+		t.Fatal(err)
+	}
+	pinRoot := filepath.Join(root, ".apply-pins")
+	if err := os.Symlink(t.TempDir(), pinRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinner.CheckAdmission(); err == nil {
+		t.Fatal("unsafe pin root admitted another update")
+	}
+	if err := os.Remove(pinRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pinRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pinRoot, "unexpected"), []byte("unknown state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinner.CheckAdmission(); !errors.Is(err, ErrStageCandidatePinned) {
+		t.Fatalf("unexpected pin state admitted another update: %v", err)
+	}
+}

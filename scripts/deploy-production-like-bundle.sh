@@ -2,102 +2,27 @@
 set -Eeuo pipefail
 umask 077
 
-prepare_atomic_down_migration() {
-  local source_file=$1
-  local output_file=$2
-
-  python3 - "$source_file" "$output_file" <<'PY'
-from pathlib import Path
-import re
-import sys
-
-source_path = Path(sys.argv[1])
-output_path = Path(sys.argv[2])
-lines = source_path.read_text().splitlines(keepends=True)
-
-
-def meaningful_indices(items):
-    result = []
-    for index, line in enumerate(items):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("--"):
-            continue
-        result.append(index)
-    return result
-
-
-indices = meaningful_indices(lines)
-if not indices:
-    raise SystemExit("down migration is empty")
-
-begin_re = re.compile(r"^BEGIN(?:\s+TRANSACTION)?;$", re.IGNORECASE)
-commit_re = re.compile(r"^COMMIT;$", re.IGNORECASE)
-first = indices[0]
-last = indices[-1]
-has_begin = bool(begin_re.fullmatch(lines[first].strip()))
-has_commit = bool(commit_re.fullmatch(lines[last].strip()))
-
-if has_begin != has_commit:
-    raise SystemExit("down migration has an unmatched outer transaction boundary")
-if has_begin:
-    del lines[last]
-    del lines[first]
-
-for line in lines:
-    stripped = line.strip()
-    if not stripped or stripped.startswith("--"):
-        continue
-    if begin_re.fullmatch(stripped) or commit_re.fullmatch(stripped) or stripped.upper() == "ROLLBACK;":
-        raise SystemExit("down migration contains transaction control that the atomic rollback runner cannot safely own")
-
-output_path.write_text("".join(lines))
-PY
-}
-
-run_atomic_down_migration() {
-  local db_url=$1
-  local down_file=$2
-  local version=$3
-  local transaction_file
-  local rc=0
-
-  [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
-    printf '[production-like] invalid rollback migration identifier\n' >&2
-    return 1
-  }
-  [[ -f "$down_file" && ! -L "$down_file" ]] || {
-    printf '[production-like] unsafe rollback migration file: %s\n' "$down_file" >&2
-    return 1
-  }
-
-  transaction_file=$(mktemp /tmp/routegate-down-migration.XXXXXX.sql) || return 1
-  if ! prepare_atomic_down_migration "$down_file" "$transaction_file"; then
-    rm -f -- "$transaction_file"
-    return 1
-  fi
-  cat >>"$transaction_file" <<'SQL'
-
-DELETE FROM schema_migrations
-WHERE version = :'rg_migration_version';
-SQL
-
-  psql "$db_url" \
-    -X \
-    -v ON_ERROR_STOP=1 \
-    -v rg_migration_version="$version" \
-    --single-transaction \
-    -f "$transaction_file" >/dev/null || rc=$?
-  rm -f -- "$transaction_file"
-  return "$rc"
-}
-
-if [[ ${1:-} == "--run-down-migration" ]]; then
+if [[ ${1:-} == "--run-down-migration" || ${1:-} == "--run-down-migration-inherited" ]]; then
   [[ $# -eq 4 ]] || {
     printf 'usage: %s --run-down-migration <database-url> <down-file> <version>\n' "$0" >&2
     exit 2
   }
-  run_atomic_down_migration "$2" "$3" "$4"
+  # shellcheck source=scripts/routegate-update-core.sh
+  source "${ROUTEGATE_DOWN_MIGRATION_CORE:-$(dirname -- "$0")/routegate-update-core.sh}"
+  down_lock_mode=direct
+  if [[ "$1" == --run-down-migration-inherited ]]; then
+    down_lock_mode=inherited
+  fi
+  rg_update_acquire_production_like_lock "$down_lock_mode"
+  rg_update_require_no_credential_conversion
+  rg_update_run_atomic_down_migration "$2" "$3" "$4"
   exit $?
+fi
+
+deploy_lock_mode=direct
+if [[ ${1:-} == --inherit-host-lock ]]; then
+  deploy_lock_mode=inherited
+  shift
 fi
 
 EXPECTED_COMMIT=${1:?expected commit is required}
@@ -112,7 +37,6 @@ BOOTSTRAP_ROOT=${ROUTEGATE_BOOTSTRAP_ROOT:-/var/www/routegate/bootstrap}
 BOOTSTRAP_DIR="${BOOTSTRAP_ROOT}/${EXPECTED_COMMIT}"
 NGINX_SITE=${ROUTEGATE_NGINX_SITE:-/etc/nginx/sites-available/routegate}
 NGINX_BIN=${ROUTEGATE_NGINX_BIN:-/usr/sbin/nginx}
-WORK_DIR=$(mktemp -d /tmp/routegate-production-like.XXXXXX)
 BACKUP_DIR=""
 BACKUP_SCHEMA=""
 NGINX_BACKUP=""
@@ -134,6 +58,10 @@ MAINTENANCE_SERVICE_UNIT=/etc/systemd/system/routegate-maintenance-dispatch@.ser
 RG_UPDATE_LOG_PREFIX='[production-like]'
 # shellcheck source=scripts/routegate-update-core.sh
 source "$UPDATE_CORE"
+rg_update_require_root
+rg_update_acquire_production_like_lock "$deploy_lock_mode"
+rg_update_require_no_credential_conversion
+WORK_DIR=$(mktemp -d /tmp/routegate-production-like.XXXXXX)
 
 log() {
   rg_update_log "$*"
@@ -791,99 +719,16 @@ capture_manager_failure_diagnostics() {
 }
 
 rollback_database_to_backup() {
-  local backup_dir=$1
-  local db_url=$2
-  local target_schema current_schema migrations_dir version down_file
-  local target_seen=0
-  local restore_rc=0
-
-  RG_UPDATE_DB_RESTORE_RC=0
-
+  local backup_dir=$1 db_url=$2 target_schema migrations_dir
   [[ -n "$db_url" && -s "$backup_dir/routegate.pgdump" ]] || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    printf '[production-like] WARNING: database restore requested but database backup is unavailable\n' >&2
+    rg_update_die "database rollback requires a database URL and snapshot"
     return 1
   }
-
-  target_schema=$(sed -n 's/^DATABASE_SCHEMA=//p' "$backup_dir/backup.meta" | head -n 1)
-  [[ "$target_schema" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    printf '[production-like] WARNING: backup database schema metadata is missing or invalid\n' >&2
-    return 1
-  }
-
-  migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    return 1
-  }
-
-  current_schema=$(psql "$db_url" -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || {
-    RG_UPDATE_DB_RESTORE_RC=1
-    return 1
-  }
-
-  if [[ "$current_schema" != "$target_schema" ]]; then
-    log "database rollback schema current=${current_schema:-missing} target=${target_schema}"
-    while IFS= read -r version; do
-      [[ -n "$version" ]] || continue
-      if [[ "$version" == "$target_schema" ]]; then
-        target_seen=1
-        break
-      fi
-      [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
-        RG_UPDATE_DB_RESTORE_RC=1
-        printf '[production-like] WARNING: unsafe migration identifier during rollback\n' >&2
-        return 1
-      }
-      down_file="$migrations_dir/${version}.down.sql"
-      [[ -f "$down_file" && ! -L "$down_file" ]] || {
-        RG_UPDATE_DB_RESTORE_RC=1
-        printf '[production-like] WARNING: missing safe down migration for %s; database rollback stopped\n' "$version" >&2
-        return 1
-      }
-
-      log "database rollback migration=${version}"
-      if ! run_atomic_down_migration "$db_url" "$down_file" "$version"; then
-        RG_UPDATE_DB_RESTORE_RC=1
-        printf '[production-like] WARNING: atomic down migration failed for %s; database rollback stopped\n' "$version" >&2
-        return 1
-      fi
-    done < <(psql "$db_url" -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC")
-
-    if ((target_seen == 0)); then
-      RG_UPDATE_DB_RESTORE_RC=1
-      printf '[production-like] WARNING: backup schema %s is not present in current migration history\n' "$target_schema" >&2
-      return 1
-    fi
-
-    current_schema=$(psql "$db_url" -v ON_ERROR_STOP=1 -qAtc "SELECT version FROM schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || {
-      RG_UPDATE_DB_RESTORE_RC=1
-      return 1
-    }
-    [[ "$current_schema" == "$target_schema" ]] || {
-      RG_UPDATE_DB_RESTORE_RC=1
-      printf '[production-like] WARNING: database down-migration stopped at %s instead of %s\n' "${current_schema:-missing}" "$target_schema" >&2
-      return 1
-    }
-  fi
-
-  pg_restore \
-    --clean \
-    --if-exists \
-    --no-owner \
-    --no-privileges \
-    --exit-on-error \
-    --dbname="$db_url" \
-    "$backup_dir/routegate.pgdump" >/dev/null || restore_rc=$?
-
-  RG_UPDATE_DB_RESTORE_RC=$restore_rc
-  if ((restore_rc != 0)); then
-    printf '[production-like] WARNING: database restore failed after schema rollback (exit %d)\n' "$restore_rc" >&2
-    return "$restore_rc"
-  fi
-
+  target_schema=$(sed -n 's/^DATABASE_SCHEMA=//p' "$backup_dir/backup.meta" | head -n 1) || return 1
+  migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
+  rg_update_downgrade_schema "$db_url" "$target_schema" "$migrations_dir" rg_update_run_atomic_down_migration || return 1
+  rg_update_restore_database "$backup_dir" "$db_url" >/dev/null || return $?
   log "database rollback restored backup schema=${target_schema}"
-  return 0
 }
 
 cleanup() {
@@ -903,6 +748,13 @@ rollback() {
   if [[ "$MUTATED" == "1" && -n "$BACKUP_DIR" ]]; then
     log "Failure at stage=${STAGE}; restoring production-like baseline."
 
+    if ! systemctl stop "$RG_UPDATE_AGENT_SERVICE" "$RG_UPDATE_MANAGER_SERVICE" ||
+       ! rg_update_check_manager_restore_mode "$BACKUP_DIR"; then
+      log "ROLLBACK INCOMPLETE: restore withheld; backup retained at ${BACKUP_DIR}"
+      cleanup
+      exit "$rc"
+    fi
+
     if [[ "$DB_MAY_BE_MUTATED" == "1" ]]; then
       rollback_database_to_backup "$BACKUP_DIR" "$DB_URL" || db_rollback_rc=$?
     else
@@ -910,7 +762,7 @@ rollback() {
     fi
 
     restore_maintenance_dispatch "$BACKUP_DIR" || rollback_rc=$?
-    rg_update_restore_backup "$BACKUP_DIR" "$DB_URL" 0 || rollback_rc=$?
+    rg_update_restore_backup "$BACKUP_DIR" "$DB_URL" 0 "$db_rollback_rc" || rollback_rc=$?
     set +e
     if [[ "$NGINX_MUTATED" == "1" && -n "$NGINX_BACKUP" && -f "$NGINX_BACKUP" ]]; then
       cp -a -- "$NGINX_BACKUP" "$NGINX_SITE" || rollback_rc=1
@@ -936,7 +788,6 @@ rollback() {
 trap rollback ERR
 trap cleanup EXIT
 
-rg_update_require_root
 rg_update_require_commands curl date find grep pg_dump pg_restore psql python3 sha256sum tar systemctl
 [[ -r /etc/routegate/manager.env ]] || { printf 'Missing /etc/routegate/manager.env\n' >&2; exit 1; }
 [[ -r "$VALIDATION_SCRIPT" ]] || { printf 'Validation script is not readable.\n' >&2; exit 1; }

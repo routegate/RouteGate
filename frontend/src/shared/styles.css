@@ -280,7 +280,8 @@ a {
 
 .field {
   display: grid;
-  gap: 8px;
+  align-content: start;
+  gap: var(--rg-space-control, 8px);
   /* Pin the single column to the container width. Without this the implicit
      track is auto-sized, so a control's intrinsic width (a bare <input>
      reports ~20 characters) can push the field wider than its parent. */
@@ -687,7 +688,7 @@ a {
 .table-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--rg-space-control, 8px);
 }
 
 .stage-summary {

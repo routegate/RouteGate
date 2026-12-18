@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/config"
 )
 
 const (

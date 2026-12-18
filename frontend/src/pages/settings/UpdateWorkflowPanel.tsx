@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   createUpdateApply,
+  getSystemVersion,
   createUpdateDiscovery,
   createUpdatePreflight,
   createUpdateStage,
@@ -11,20 +12,23 @@ import {
   type UpdateStageResult,
 } from '../../entities/system/api/systemApi';
 import { ApiError } from '../../shared/api/client';
-import { t } from '../../shared/i18n/i18n';
+import { t, type TranslationKey } from '../../shared/i18n/i18n';
 
 type WorkflowState =
   | { kind: 'idle' }
   | { kind: 'blocked'; blockers: string[] }
-  | { kind: 'current'; availability: string; currentVersion: string; candidateVersion?: string }
+  | { kind: 'unavailable'; result: UpdateDiscoveryResult }
   | { kind: 'candidate'; discoveryJobId: string; result: UpdateDiscoveryResult }
   | { kind: 'verified'; stageJobId: string; result: UpdateStageResult }
   | { kind: 'completed'; job: UpdateJob }
+  | { kind: 'checking'; target: UpdateStageResult }
+  | { kind: 'running'; version: string }
   | { kind: 'unknown' }
   | { kind: 'error'; message: string };
 
 const definiteApplyFailureCodes = new Set([
   'apply_in_progress',
+  'apply_previous_outcome_unresolved',
   'apply_admission_failed',
   'apply_stage_pin_failed',
   'apply_state_transition_failed',
@@ -34,6 +38,16 @@ const definiteApplyFailureCodes = new Set([
   'update_apply_unavailable',
   'update_job_create_failed',
   'update_job_lookup_failed',
+]);
+
+const discoveryMessages = new Map<string, TranslationKey>([
+  ['up_to_date', 'settings.updateCurrent'],
+  ['current_newer', 'settings.updateCurrentNewer'],
+  ['no_release', 'settings.updateNoRelease'],
+  ['unknown_current_version', 'settings.updateUnknownCurrent'],
+  ['uncomparable_release', 'settings.updateUncomparableRelease'],
+  ['unsupported_platform', 'settings.updateUnsupportedPlatform'],
+  ['incomplete_release', 'settings.updateIncompleteRelease'],
 ]);
 
 function resultAs<T>(job: UpdateJob): T {
@@ -65,6 +79,41 @@ export function UpdateWorkflowPanel() {
   const [state, setState] = useState<WorkflowState>({ kind: 'idle' });
   const [confirming, setConfirming] = useState(false);
 
+  useEffect(() => {
+    if (state.kind !== 'checking') return;
+    const { target } = state;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = setTimeout(() => {
+      stopped = true;
+      clearTimeout(timer);
+      setState({ kind: 'unknown' });
+    }, 60_000);
+
+    // A restart can interrupt the apply response. Only repeat read-only requests.
+    const check = async () => {
+      const current = await getSystemVersion().catch(() => null);
+      if (stopped) return;
+      if (current && target.verifiedVersion && target.verifiedCommit && target.expectedMigration &&
+          current.manager.version === target.verifiedVersion &&
+          current.manager.gitCommit === target.verifiedCommit &&
+          current.database.appliedSchemaVersion === target.expectedMigration &&
+          current.database.expectedSchemaVersion === Number(target.expectedMigration.split('_')[0])) {
+        clearTimeout(deadline);
+        queryClient.setQueryData(['system-version'], current);
+        setState({ kind: 'running', version: target.verifiedVersion });
+        return;
+      }
+      timer = setTimeout(check, 3000);
+    };
+    timer = setTimeout(check, 2000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(deadline);
+    };
+  }, [state, queryClient]);
+
   const checkMutation = useMutation({
     mutationFn: async () => {
       const preflight = (await createUpdatePreflight()).job;
@@ -82,12 +131,7 @@ export function UpdateWorkflowPanel() {
       }
       const result = resultAs<UpdateDiscoveryResult>(discovery);
       if (result.availability !== 'update_available' || !result.candidateVersion) {
-        return {
-          kind: 'current' as const,
-          availability: result.availability,
-          currentVersion: result.currentVersion,
-          candidateVersion: result.candidateVersion,
-        };
+        return { kind: 'unavailable' as const, result };
       }
       return { kind: 'candidate' as const, discoveryJobId: discovery.id, result };
     },
@@ -125,7 +169,7 @@ export function UpdateWorkflowPanel() {
     onError: (error) => {
       setConfirming(false);
       if (applyOutcomeIsAmbiguous(error)) {
-        setState({ kind: 'unknown' });
+        setState(state.kind === 'verified' ? { kind: 'checking', target: state.result } : { kind: 'unknown' });
         return;
       }
       setState({ kind: 'error', message: mutationError(error) });
@@ -164,10 +208,22 @@ export function UpdateWorkflowPanel() {
         </div>
       )}
 
-      {state.kind === 'current' && (
-        <div className="settings-update-result settings-update-result-success">
-          <strong>{state.availability === 'up_to_date' ? t('settings.updateCurrent') : t('settings.updateNoAction')}</strong>
-          <p>{t('settings.updateCurrentVersion')}: {state.currentVersion || '—'}</p>
+      {state.kind === 'unavailable' && (
+        <div
+          className={`settings-update-result ${['up_to_date', 'current_newer'].includes(state.result.availability) ? 'settings-update-result-success' : 'settings-update-result-warning'}`}
+          role="status"
+        >
+          <strong>{t(discoveryMessages.get(state.result.availability) ?? 'settings.updateNoAction')}</strong>
+          <p>{t('settings.updateCurrentVersion')}: {state.result.currentVersion || '—'}</p>
+          {state.result.availability === 'no_release' && state.result.source && (
+            <p>{t('settings.updateReleaseSource')}: {state.result.source}</p>
+          )}
+          {state.result.candidateVersion && (
+            <p>{t('settings.updateDiscoveredVersion')}: {state.result.candidateVersion}</p>
+          )}
+          {state.result.availability === 'incomplete_release' && Boolean(state.result.missingAssets?.length) && (
+            <p>{t('settings.updateMissingAssets')}: {state.result.missingAssets?.join(', ')}</p>
+          )}
         </div>
       )}
 
@@ -238,6 +294,20 @@ export function UpdateWorkflowPanel() {
         </div>
       )}
 
+      {state.kind === 'checking' && (
+        <div className="settings-update-result" role="status">{t('settings.updateCheckingManager')}</div>
+      )}
+
+      {state.kind === 'running' && (
+        <div className="settings-update-result" role="status">
+          <strong>{t('settings.updateManagerRunning')}: {state.version}</strong>
+          <p>{t('settings.updateManagerRunningHint')}</p>
+          <button type="button" className="button button-secondary" onClick={() => window.location.reload()}>
+            {t('settings.updateReload')}
+          </button>
+        </div>
+      )}
+
       {state.kind === 'unknown' && (
         <div className="settings-update-result settings-update-result-warning">
           <strong>{t('settings.updateOutcomeUnknown')}</strong>
@@ -252,7 +322,7 @@ export function UpdateWorkflowPanel() {
         </div>
       )}
 
-      {(state.kind === 'idle' || state.kind === 'blocked' || state.kind === 'current' || state.kind === 'error') && (
+      {(state.kind === 'idle' || state.kind === 'blocked' || state.kind === 'unavailable' || state.kind === 'error') && (
         <button
           className="button button-secondary"
           disabled={busy}

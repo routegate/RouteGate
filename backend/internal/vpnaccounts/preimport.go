@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 // A preliminary import is NOT a subscription and is NOT a ready connection.

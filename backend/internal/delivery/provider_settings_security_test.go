@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/secrets"
+	"github.com/routegate/routegate/backend/internal/secrets"
 )
 
 func TestProviderSecretEnvelopeIsEncryptedAndProviderBound(t *testing.T) {

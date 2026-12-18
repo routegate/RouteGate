@@ -14,18 +14,20 @@ import (
 )
 
 const (
-	officialLatestReleaseEndpoint = "https://api.github.com/repos/ikaevus/RouteGate/releases/latest"
+	officialReleaseRepository     = "routegate/RouteGate"
+	officialLatestReleaseEndpoint = "https://api.github.com/repos/" + officialReleaseRepository + "/releases/latest"
 	discoveryHTTPTimeout          = 5 * time.Second
-	maxReleaseResponseBytes      = 128 * 1024
-	maxReleaseAssets             = 64
-	maxReleaseTagLength          = 64
-	maxReleaseAssetNameLength    = 255
+	maxReleaseResponseBytes       = 128 * 1024
+	maxReleaseAssets              = 64
+	maxReleaseTagLength           = 64
+	maxReleaseAssetNameLength     = 255
 )
 
 var (
 	errReleaseRedirect        = errors.New("release discovery redirect rejected")
 	errReleaseMetadataInvalid = errors.New("release discovery metadata invalid")
 	releaseTagPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	installedRCPattern        = regexp.MustCompile(`^(v?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})-rc\.(?:0|[1-9][0-9]*)$`)
 )
 
 type releaseDiscoverer interface {
@@ -112,6 +114,12 @@ func (d *OfficialReleaseDiscoverer) Discover(ctx context.Context, currentVersion
 	result.CandidateVersion = release.TagName
 	result.PublishedAt = publishedAt.UTC().Format(time.RFC3339)
 
+	// Older and equal releases cannot be installed. Legacy assets may predate signing.
+	result.Availability = compareReleaseVersions(currentVersion, release.TagName)
+	if result.Availability == AvailabilityCurrentNewer || result.Availability == AvailabilityUpToDate {
+		return result, nil
+	}
+
 	required := requiredReleaseAssets(release.TagName, runtimeArch)
 	assetsByName := make(map[string]githubReleaseAsset, len(release.Assets))
 	for _, asset := range release.Assets {
@@ -130,7 +138,6 @@ func (d *OfficialReleaseDiscoverer) Discover(ctx context.Context, currentVersion
 		return result, nil
 	}
 
-	result.Availability = compareReleaseVersions(currentVersion, release.TagName)
 	return result, nil
 }
 
@@ -194,6 +201,12 @@ func requiredReleaseAssets(version, arch string) []string {
 }
 
 func compareReleaseVersions(currentVersion, candidateVersion string) string {
+	// Discovery offers only stable releases. An installed RC is older than its
+	// corresponding stable release, but newer than earlier stable versions.
+	installedRC := installedRCPattern.FindStringSubmatch(strings.TrimSpace(currentVersion))
+	if installedRC != nil {
+		currentVersion = installedRC[1]
+	}
 	current, ok := parseDottedReleaseVersion(currentVersion, false)
 	if !ok {
 		return AvailabilityUnknownCurrent
@@ -216,6 +229,9 @@ func compareReleaseVersions(currentVersion, candidateVersion string) string {
 		if candidate[i] < current[i] {
 			return AvailabilityCurrentNewer
 		}
+	}
+	if installedRC != nil {
+		return AvailabilityUpdateAvailable
 	}
 	return AvailabilityUpToDate
 }

@@ -81,11 +81,17 @@ def config_values(data):
 
 def bootstrap_metadata(data):
     values = {}
+    namespaces = set()
     for field in ('AgentBundleBaseURL', 'AgentInstallerSHA256'):
-        matches = re.findall(rb'github\.com/ikaevus/routegate/backend/internal/buildinfo\.' + field.encode() + rb'=([^\s"\x00]+)', data)
+        # Installed pre-transfer binaries retain their original linker symbols.
+        matches = re.findall(rb'github\.com/(ikaevus|routegate)/routegate/backend/internal/buildinfo\.' + field.encode() + rb'=([^\s"\x00]+)', data)
         if len(set(matches)) != 1:
             raise Stop('existing_bootstrap_build_metadata_unavailable')
-        values[field] = matches[0].decode('ascii')
+        namespace, value = matches[0]
+        namespaces.add(namespace)
+        values[field] = value.decode('ascii')
+    if len(namespaces) != 1:
+        raise Stop('existing_bootstrap_build_metadata_unavailable')
     if not re.fullmatch(r'https://us\.routegate\.org/bootstrap/[0-9a-f]{40}', values['AgentBundleBaseURL']):
         raise Stop('unexpected_existing_bootstrap_base_url')
     if not re.fullmatch(r'[0-9a-f]{64}', values['AgentInstallerSHA256']):

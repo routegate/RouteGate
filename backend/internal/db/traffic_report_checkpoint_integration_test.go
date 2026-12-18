@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/dashboard"
-	"github.com/ikaevus/routegate/backend/internal/traffic"
+	"github.com/routegate/routegate/backend/internal/dashboard"
+	"github.com/routegate/routegate/backend/internal/traffic"
 )
 
 func TestTrafficBatchCheckpointPreventsDuplicateRollups(t *testing.T) {

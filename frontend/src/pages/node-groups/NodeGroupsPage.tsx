@@ -251,7 +251,7 @@ export function NodeGroupsPage() {
           {groupQuery.isError && <div className="form-message form-message-error">{t('nodeGroups.loadError')}</div>}
           {selectedGroup && (
             <>
-              <form className="panel" onSubmit={saveGroup}>
+              <form className="panel form-content-flow" onSubmit={saveGroup}>
                 <div className="panel-header">
                   <div><div className="panel-title">{t('nodeGroups.details')}</div><p className="panel-subtitle">{t('nodeGroups.strategyHelp')}</p></div>
                   <div className="table-actions"><button className="small-button" type="button" onClick={confirmDeleteGroup} disabled={deleteMutation.isPending}>{t('nodeGroups.delete')}</button><button className="primary-button" type="submit" disabled={saveMutation.isPending || name.trim() === ''}>{t('nodeGroups.save')}</button></div>

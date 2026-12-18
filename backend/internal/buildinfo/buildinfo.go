@@ -1,10 +1,14 @@
 package buildinfo
 
+import "regexp"
+
+var releaseVersion = regexp.MustCompile(`^v[0-9]+[.][0-9]+[.][0-9]+(-rc[.][0-9]+)?$`)
+
 const (
 	AgentProtocolVersion                 = 1
 	MinimumSupportedAgentProtocolVersion = 1
 	RecommendedAgentVersion              = "dev"
-	ExpectedDatabaseSchemaVersion        = 160
+	ExpectedDatabaseSchemaVersion        = 171
 	WebUIVersion                         = "dev"
 	UpdateStatus                         = "manual"
 	UpdateChannel                        = "development"
@@ -35,6 +39,13 @@ type Info struct {
 }
 
 func Current() Info {
+	ui, channel, agent := WebUIVersion, UpdateChannel, RecommendedAgentVersion
+	if match := releaseVersion.FindStringSubmatch(Version); match != nil {
+		ui, channel, agent = Version, "stable", Version
+		if match[1] != "" {
+			channel = "rc"
+		}
+	}
 	return Info{
 		Version:                       valueOrDefault(Version, "dev"),
 		GitCommit:                     valueOrDefault(GitCommit, "unknown"),
@@ -43,11 +54,11 @@ func Current() Info {
 		AgentBundleBaseURL:            AgentBundleBaseURL,
 		AgentProtocolVersion:          AgentProtocolVersion,
 		MinimumAgentProtocolVersion:   MinimumSupportedAgentProtocolVersion,
-		RecommendedAgentVersion:       RecommendedAgentVersion,
+		RecommendedAgentVersion:       agent,
 		ExpectedDatabaseSchemaVersion: ExpectedDatabaseSchemaVersion,
-		WebUIVersion:                  WebUIVersion,
+		WebUIVersion:                  ui,
 		UpdateStatus:                  UpdateStatus,
-		UpdateChannel:                 UpdateChannel,
+		UpdateChannel:                 channel,
 		AutomaticUpdatesSupported:     false,
 	}
 }

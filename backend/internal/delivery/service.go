@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/audit"
 )
 
 var ErrIdempotencyConflict = errors.New("delivery idempotency key already used for a different request")

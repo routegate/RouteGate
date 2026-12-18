@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 import stat
+import subprocess
 import tempfile
 import types
 import unittest
@@ -108,6 +109,41 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--role", "auto"])
         self.assertNotIn("sudo", command)
         self.assertEqual(run.call_args.kwargs["env"]["PATH"], "/usr/sbin:/usr/bin:/sbin:/bin")
+        self.assertEqual(run.call_args.kwargs["env"]["RG_UPDATE_BACKUP_ROOT"], "/var/lib/routegate-update-backups")
+
+    def test_dispatch_preserves_pin_for_incomplete_rollback_or_signal(self):
+        paths = tuple(Path("/stage") / name for name in (
+            "release-manifest.json", "release-manifest.attestation.json", "SHA256SUMS",
+            "routegate-v1.2.3-linux-amd64.tar.gz", "release-bundles.attestation.json",
+        ))
+        secure = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=0)
+        for exit_code, wire, result, release in (
+            (0, "OK\n", 0, True),
+            (1, "ERR\n", 1, True),
+            (75, "UNK\n", 75, False),
+            (-9, "UNK\n", 75, False),
+            (subprocess.SubprocessError("fixture"), "UNK\n", 75, False),
+        ):
+            with self.subTest(exit_code=exit_code):
+                output = io.StringIO()
+                with mock.patch.object(dispatch.os, "geteuid", return_value=0), mock.patch.object(
+                    dispatch, "read_request", return_value=JOB_ID
+                ), mock.patch.object(dispatch, "reconstruct_candidate", return_value=paths), mock.patch.object(
+                    dispatch.os, "lstat", return_value=secure
+                ), mock.patch.object(
+                    dispatch.subprocess, "run",
+                    return_value=types.SimpleNamespace(returncode=exit_code),
+                    side_effect=exit_code if isinstance(exit_code, Exception) else None,
+                ) as run, mock.patch.object(
+                    dispatch, "release_apply_pin"
+                ) as release_pin, mock.patch.object(dispatch.sys, "stdout", output):
+                    self.assertEqual(dispatch.main(), result)
+                self.assertEqual(output.getvalue(), wire)
+                run.assert_called_once()
+                if release:
+                    release_pin.assert_called_once_with(JOB_ID)
+                else:
+                    release_pin.assert_not_called()
 
     def test_root_dispatcher_releases_safe_manager_apply_pin(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -172,6 +208,11 @@ class DispatchTests(unittest.TestCase):
         self.assertIn("SocketMode=0660", socket_unit)
         self.assertNotIn("ListenStream=0.0.0.0", socket_unit)
         self.assertIn("User=root", service_unit)
+        self.assertIn("ProtectHome=true", service_unit)
+        self.assertIn("ProtectSystem=strict", service_unit)
+        self.assertIn("StateDirectory=routegate-update-backups", service_unit)
+        self.assertIn("StateDirectoryMode=0700", service_unit)
+        self.assertIn("ReadWritePaths=/run/lock", service_unit)
         self.assertIn("ExecStart=/usr/local/lib/routegate/update/routegate-update-dispatch.py", service_unit)
         self.assertIn("User=routegate", manager_unit)
         self.assertIn("NoNewPrivileges=true", manager_unit)

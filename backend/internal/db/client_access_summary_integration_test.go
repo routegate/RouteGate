@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
 // The Dashboard asks whether a node issues client access to at least one

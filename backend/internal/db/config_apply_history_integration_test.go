@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/configs"
 )
 
 func TestConfigApplyHistoryPaginationAndCleanupPreserveActiveJobs(t *testing.T) {

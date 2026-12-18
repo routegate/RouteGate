@@ -150,7 +150,7 @@ build_production_like_bundle() {
 verify_pinned_installer_is_public() {
   local downloaded="$WORK_DIR/pinned-install-agent.sh"
   curl -fsSL --proto '=https' --tlsv1.2 \
-    "https://raw.githubusercontent.com/ikaevus/RouteGate/$COMMIT/install-agent.sh" \
+    "https://raw.githubusercontent.com/routegate/RouteGate/$COMMIT/install-agent.sh" \
     -o "$downloaded"
   cmp -s "$ROOT_DIR/install-agent.sh" "$downloaded" \
     || fail "The exact commit does not expose the same install-agent.sh bytes through raw.githubusercontent.com"
@@ -237,7 +237,7 @@ issue_bootstrap_command() {
   bootstrap_command=$(jq -er '.bootstrapCommand | select(length > 0)' <<<"$token_response") \
     || fail "Manager did not return a privileged bootstrap command"
 
-  grep -Fq "raw.githubusercontent.com/ikaevus/RouteGate/$COMMIT/install-agent.sh" <<<"$bootstrap_command" \
+  grep -Fq "raw.githubusercontent.com/routegate/RouteGate/$COMMIT/install-agent.sh" <<<"$bootstrap_command" \
     || fail "Bootstrap command is not pinned to the exact test commit"
   grep -Fq "ROUTEGATE_BUNDLE_BASE_URL='$PUBLIC_URL/bootstrap/$COMMIT'" <<<"$bootstrap_command" \
     || fail "Bootstrap command is not pinned to the exact Manager-hosted bundle source"

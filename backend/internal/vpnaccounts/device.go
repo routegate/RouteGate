@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
-	"github.com/ikaevus/routegate/backend/internal/publicurl"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/publicurl"
 )
 
 // Access & Devices (RG-116): a VPN account may have several devices/access

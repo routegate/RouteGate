@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
-	"github.com/ikaevus/routegate/backend/internal/buildinfo"
+	"github.com/routegate/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/buildinfo"
 )
 
 func TestPlatformUpdateAdmissionBoundaryGuardsRawInserts(t *testing.T) {

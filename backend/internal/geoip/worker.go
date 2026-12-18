@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/servers"
+	"github.com/routegate/routegate/backend/internal/servers"
 )
 
 const (

@@ -19,7 +19,7 @@ after(async () => { await browser?.close(); await vite?.close(); });
 
 async function fixture(initialResponse) {
   const page = await browser.newPage();
-  const state = { response: initialResponse, requests: 0, headers: [], writes: [] };
+  const state = { response: initialResponse, requests: 0, headers: [], writes: [], updateResult: null };
   await page.addInitScript(() => {
     localStorage.setItem('routegate.locale', 'en');
     localStorage.setItem('routegate.auth.token', 'fixture-session');
@@ -36,11 +36,60 @@ async function fixture(initialResponse) {
       return json({ user: { id: 'admin', displayName: 'Fixture admin', roles: ['super_admin'] } });
     }
     if (path === '/api/admin/health') return json({ status: 'ok' });
+    if (state.updateResult) {
+      if (path === '/api/v1/system/maintenance') return json({ categories: [] });
+      if (path === '/api/v1/system/version') return json({
+        manager: { version: 'ci-test', gitCommit: 'fixture', buildDate: '' },
+        webUi: { version: 'ci-test' },
+        database: { expectedSchemaVersion: 170, appliedSchemaVersion: '000170' },
+        agentCompatibility: { protocolVersion: 1, minimumProtocolVersion: 1, recommendedAgentVersion: 'dev' },
+        update: { status: 'manual', channel: 'development', automaticUpdatesSupported: false },
+      });
+      if (path === '/api/v1/system/update-jobs/preflight') {
+        return json({ job: { status: 'succeeded', resultPayload: { decision: 'proceed' } } });
+      }
+      if (path === '/api/v1/system/update-jobs/discovery') {
+        return json({ job: { status: 'succeeded', resultPayload: state.updateResult } });
+      }
+    }
     return json({ items: [], total: 0 });
   });
   return { page, state };
 }
 const token = page => page.evaluate(() => localStorage.getItem('routegate.auth.token'));
+
+test('update check distinguishes missing releases, incomplete releases and unversioned builds', async () => {
+  const { page, state } = await fixture(200);
+  const cases = [
+    [{ currentVersion: 'ci-test', availability: 'no_release', source: 'github:routegate/RouteGate/releases/latest' },
+      'The configured update source returned no release'],
+    [{ currentVersion: 'ci-test', availability: 'incomplete_release', candidateVersion: 'v0.1.0',
+      missingAssets: ['release-manifest.json'] }, 'The published release is missing required files'],
+    [{ currentVersion: 'ci-test', availability: 'unknown_current_version', candidateVersion: 'v0.2.0' },
+      'The installed build cannot be compared with a stable release'],
+  ];
+  try {
+    state.updateResult = cases[0][0];
+    await page.goto(`${origin}/settings`);
+    const updateCheck = page.getByRole('button', { name: 'Check for updates', exact: true });
+    const report = page.locator('.settings-update-workflow .settings-update-result-warning');
+    for (const [result, message] of cases) {
+      state.updateResult = result;
+      await updateCheck.click();
+      await report.getByText(message, { exact: true }).waitFor();
+      await report.getByText('Current version: ci-test').waitFor();
+      if (result.source) await report.getByText(`Release source: ${result.source}`).waitFor();
+      if (result.candidateVersion) await report.getByText(`Discovered release: ${result.candidateVersion}`).waitFor();
+      if (result.missingAssets) await report.getByText('Missing files: release-manifest.json').waitFor();
+      assert.equal(await page.locator('.settings-update-workflow .settings-update-result-success').count(), 0);
+    }
+    assert.deepEqual(state.writes, cases.flatMap(() => [
+      '/api/v1/system/update-jobs/preflight', '/api/v1/system/update-jobs/discovery',
+    ]));
+  } finally {
+    await page.close();
+  }
+});
 
 for (const width of [390, 1440]) {
   test(`dark-only UI ignores legacy light preference and OS theme at ${width}px`, async () => {
@@ -154,3 +203,77 @@ for (const background of [false, true]) {
     } finally { await page.close(); }
   });
 }
+
+test('502 after apply reconciles only the exact target and never retries installation', async () => {
+  const { page, state } = await fixture(200);
+  const target = { verifiedVersion: 'v0.2.0', verifiedCommit: 'a'.repeat(40), expectedMigration: '000171_server_client_hostname' };
+  state.updateResult = { availability: 'update_available', candidateVersion: target.verifiedVersion };
+  let applies = 0, reads = 0;
+  try {
+    await page.route('**/api/v1/system/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/stage')) {
+        return route.fulfill({ json: { job: { id: 'stage', status: 'succeeded', resultPayload: target } } });
+      }
+      if (path.endsWith('/apply')) {
+        applies++;
+        return route.fulfill({ status: 502, body: 'Bad Gateway' });
+      }
+      if (!applies || !path.endsWith('/version')) return route.fallback();
+      reads++;
+      if (reads === 1) return route.fulfill({ status: 502 });
+      return route.fulfill({ json: {
+        manager: {
+          version: reads === 2 ? 'v0.2.0-rc.4' : target.verifiedVersion,
+          gitCommit: reads === 3 ? 'b'.repeat(40) : target.verifiedCommit,
+          buildDate: '',
+        },
+        database: { expectedSchemaVersion: 171, appliedSchemaVersion: reads === 4 ? '000170_old' : target.expectedMigration },
+        webUi: { version: target.verifiedVersion },
+        agentCompatibility: { protocolVersion: 1, minimumProtocolVersion: 1, recommendedAgentVersion: target.verifiedVersion },
+        update: { status: 'manual', channel: 'stable', automaticUpdatesSupported: false },
+      } });
+    });
+    await page.goto(origin + '/settings');
+    for (const name of ['Check for updates', 'Verify and prepare', 'Install verified update', 'Confirm and install']) {
+      await page.getByRole('button', { name, exact: true }).click();
+    }
+    await page.getByText('Manager is running the verified version: v0.2.0', { exact: true }).waitFor();
+    assert.equal(reads, 5);
+    assert.equal(applies, 1);
+    assert.equal(await page.getByRole('button', { name: 'Reload page', exact: true }).count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test('unresolved earlier apply rejects a new candidate without reporting installation', async () => {
+  const { page, state } = await fixture(200);
+  const target = { verifiedVersion: 'v0.2.0', verifiedCommit: 'a'.repeat(40), expectedMigration: '000171_server_client_hostname' };
+  const message = 'A previous update is still running or its recovery is unresolved. Verify the host outcome before attempting another update.';
+  state.updateResult = { availability: 'update_available', candidateVersion: target.verifiedVersion };
+  let applies = 0;
+  try {
+    await page.route('**/api/v1/system/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/stage')) {
+        return route.fulfill({ json: { job: { id: 'stage', status: 'succeeded', resultPayload: target } } });
+      }
+      if (path.endsWith('/apply')) {
+        applies++;
+        return route.fulfill({ status: 409, json: { status: 'apply_previous_outcome_unresolved', message } });
+      }
+      return route.fallback();
+    });
+    await page.goto(origin + '/settings');
+    for (const name of ['Check for updates', 'Verify and prepare', 'Install verified update', 'Confirm and install']) {
+      await page.getByRole('button', { name, exact: true }).click();
+    }
+    await page.locator('.settings-update-result-error').getByText(message, { exact: true }).waitFor();
+    assert.equal(applies, 1);
+    assert.equal(await page.getByRole('button', { name: 'Reload page', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Confirm and install', exact: true }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});

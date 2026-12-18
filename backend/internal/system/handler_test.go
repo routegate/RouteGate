@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/buildinfo"
+	"github.com/routegate/routegate/backend/internal/buildinfo"
 )
 
 type fakeSchemaVersionReader struct {

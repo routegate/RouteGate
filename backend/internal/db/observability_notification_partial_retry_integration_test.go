@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/delivery"
-	"github.com/ikaevus/routegate/backend/internal/observability"
+	"github.com/routegate/routegate/backend/internal/delivery"
+	"github.com/routegate/routegate/backend/internal/observability"
 )
 
 type flakySystemNotificationCreator struct {

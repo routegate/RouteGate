@@ -492,6 +492,7 @@ Start here:
 - [Feature documentation](docs/features/)
 - [Architecture decisions](docs/decisions/)
 - [Release documentation](docs/release/)
+- [v0.2.0 release notes (draft)](docs/release/v0.2.0.md)
 - [v0.1.0 release notes](docs/release/v0.1.0.md)
 - [Official website](https://routegate.org)
 

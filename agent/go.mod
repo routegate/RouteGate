@@ -1,4 +1,4 @@
-module github.com/ikaevus/routegate/agent
+module github.com/routegate/routegate/agent
 
 go 1.26.0
 

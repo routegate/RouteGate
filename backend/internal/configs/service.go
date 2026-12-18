@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
+	"github.com/routegate/routegate/backend/internal/platform"
 )
 
 var ErrInvalidRenderedConfig = errors.New("rendered config is invalid")

@@ -292,7 +292,7 @@ function RoutingWorkspace() {
       </div>
 
       <div className='routing-profiles-layout'>
-        <form className='panel' onSubmit={handleCreateProfile}>
+        <form className='panel form-content-flow' onSubmit={handleCreateProfile}>
           <div className='panel-header'>
             <div>
               <div className='panel-title'>{t('routingProfiles.profilesPanelTitle')}</div>
@@ -333,7 +333,7 @@ function RoutingWorkspace() {
                 <Link className='primary-button' to={sectionPath('rules')}>{t('routingWorkspace.openRules')}</Link>
               </section>}
               <div className='routing-workspace-domain' hidden={activeSection !== 'settings'}>
-            <form className='panel routing-profile-details-panel' onSubmit={(event) => { event.preventDefault(); if (!actionPending && profileName.trim()) updateProfileMutation.mutate(); }}>
+            <form className='panel routing-profile-details-panel form-content-flow' onSubmit={(event) => { event.preventDefault(); if (!actionPending && profileName.trim()) updateProfileMutation.mutate(); }}>
               <div className='panel-header'>
                 <div>
                   <div className='panel-title'>{t('routingProfiles.detailsTitle')}</div>
@@ -354,7 +354,7 @@ function RoutingWorkspace() {
             </form>
               </div>
               <div className='routing-workspace-domain routing-workspace-rules' hidden={activeSection !== 'rules'}>
-            <div ref={rulesPanelRef} className='panel admin-table-panel routing-rules-panel'>
+            <div ref={rulesPanelRef} className='panel admin-table-panel routing-rules-panel form-content-flow'>
               <div className='panel-header'><div><div className='panel-title'>{t('routingProfiles.rules')}</div><p className='panel-subtitle'>{t('routingProfiles.rulesSubtitle')}</p></div><button className='small-button' type='button' disabled={actionPending || ruleEditorOpen} onClick={() => { resetRuleForm(); saveRuleMutation.reset(); setRuleEditorOpen(true); }}>{t('routingProfiles.addRule')}</button></div>
               {deleteRuleMutation.isError && <Notice tone="error" announcement="assertive">{getErrorMessage(deleteRuleMutation.error, t('routingProfiles.deleteRuleError'))}</Notice>}
               {rules.length === 0 ? <p className='empty-state'>{t('routingProfiles.noRules')}</p> : (

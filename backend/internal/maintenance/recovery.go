@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/audit"
 )
 
 // RecoverInterruptedPlans releases the single-run interlock after a Manager

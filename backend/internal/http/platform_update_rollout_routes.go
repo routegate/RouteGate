@@ -3,7 +3,7 @@ package http
 import (
 	stdhttp "net/http"
 
-	"github.com/ikaevus/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/auth"
 )
 
 func registerPlatformUpdateRolloutRoutes(

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/transfers"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/transfers"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 // newCanonicalDeviceTestHandler is like newDeviceTestHandler but with a

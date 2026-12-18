@@ -151,7 +151,7 @@ func TestStageAndVerifyDownloadsOnlyCanonicalAssetsAndFinalizesAtomically(t *tes
 
 	expectedURLs := make([]string, 0, len(contents))
 	for _, name := range requiredReleaseAssets(version, arch) {
-		expectedURLs = append(expectedURLs, officialReleaseAssetBase+"/"+version+"/"+name)
+		expectedURLs = append(expectedURLs, "https://github.com/routegate/RouteGate/releases/download/"+version+"/"+name)
 	}
 	sort.Strings(requested)
 	sort.Strings(expectedURLs)

@@ -22,9 +22,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
-	wgcredentials "github.com/ikaevus/routegate/backend/internal/wireguard"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
+	wgcredentials "github.com/routegate/routegate/backend/internal/wireguard"
 )
 
 // rehearsalDatabaseName is the only kind of database the seed may wipe: the

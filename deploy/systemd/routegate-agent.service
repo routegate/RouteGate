@@ -1,6 +1,6 @@
 [Unit]
 Description=RouteGate Agent
-Documentation=https://github.com/ikaevus/RouteGate
+Documentation=https://github.com/routegate/RouteGate
 After=network-online.target
 Wants=network-online.target
 

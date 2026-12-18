@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/agents"
 )
 
 func TestRemotePlatformUpdateDispatchIsAtMostOnceAndReconciliationOnlyAfterClaim(t *testing.T) {

@@ -46,11 +46,32 @@ The socket/service configuration must satisfy these invariants:
 
 - socket path and unit names are fixed in trusted RouteGate packaging;
 - only the RouteGate Manager service identity may connect;
-- each accepted connection receives a bounded request and produces a bounded success/failure response;
+- each accepted connection receives a bounded request and produces a bounded success/failure/unknown response;
 - the root service receives no request-derived environment or command line;
 - the service has a bounded runtime and one update transaction at a time remains enforced by the existing privileged host lock;
 - request parsing rejects extra fields, extra lines, oversized input, embedded NULs, and non-canonical UUID text;
 - disconnecting the Manager request must not turn an already-started root transaction into an unsafe half-transaction; the existing transaction remains responsible for rollback on failure.
+
+The bounded response is `OK\n` for a completed verified transaction, `ERR\n`
+for a definite rejection or ordinary failure, and `UNK\n` when the trusted
+updater reports reserved exit 75 (rollback incomplete), is terminated by a
+signal, or reports an unclassifiable subprocess failure. The unknown response
+retains the existing stage apply pin; Manager persists its existing
+`apply_outcome_unknown` error and does not retry automatically. An older
+Manager also treats the new response as unknown. Missing or malformed responses
+must never be treated as success. This is classification, not a proof of
+recovery and not a new update or retry mechanism.
+
+Before creating another apply job, Manager checks the existing private
+apply-pin directory under the same stage admission lock. A retained pin for
+any stage UUID blocks all new Apply requests with
+`apply_previous_outcome_unresolved`, including after Manager restart.
+Unexpected entries or unreadable/unsafe pin state also fail closed. Read-only
+discovery is not a host mutation. A new stage cannot bypass the retained
+pin. The pin is a Manager admission fence, not a root-authenticated receipt;
+its absence does not prove a successful transaction. The existing dispatcher
+releases it on a definite outcome. Do not automatically delete retained pins
+or infer successful recovery from matching version metadata.
 
 ## Manager responsibility
 

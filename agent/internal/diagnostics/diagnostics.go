@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/systeminfo"
+	"github.com/routegate/routegate/agent/internal/systeminfo"
 )
 
 const (

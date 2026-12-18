@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ikaevus/routegate/agent/internal/buildinfo"
-	"github.com/ikaevus/routegate/agent/internal/platform"
-	"github.com/ikaevus/routegate/agent/internal/vpncoreinstall"
+	"github.com/routegate/routegate/agent/internal/buildinfo"
+	"github.com/routegate/routegate/agent/internal/platform"
+	"github.com/routegate/routegate/agent/internal/vpncoreinstall"
 )
 
 const (

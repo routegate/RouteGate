@@ -218,7 +218,7 @@ class WorkflowTests(unittest.TestCase):
                 ssh = (base / 'ssh.log').read_text()
                 self.assertIn('rm -f', ssh)
                 if copy_rc == '0':
-                    self.assertIn('sudo flock', ssh)
+                    self.assertIn('sudo flock -w 600 /run/lock/routegate-production-like.lock flock -n /run/lock/routegate-update.lock python3', ssh)
                     self.assertIn('python3', ssh)
 
 

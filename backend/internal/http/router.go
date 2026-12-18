@@ -6,29 +6,30 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
-	"github.com/ikaevus/routegate/backend/internal/auth"
-	"github.com/ikaevus/routegate/backend/internal/config"
-	"github.com/ikaevus/routegate/backend/internal/configs"
-	"github.com/ikaevus/routegate/backend/internal/connections"
-	"github.com/ikaevus/routegate/backend/internal/dashboard"
-	"github.com/ikaevus/routegate/backend/internal/geoip"
-	"github.com/ikaevus/routegate/backend/internal/health"
-	"github.com/ikaevus/routegate/backend/internal/maintenance"
-	"github.com/ikaevus/routegate/backend/internal/nodegroups"
-	"github.com/ikaevus/routegate/backend/internal/portal"
-	"github.com/ikaevus/routegate/backend/internal/roles"
-	"github.com/ikaevus/routegate/backend/internal/routingprofiles"
-	"github.com/ikaevus/routegate/backend/internal/servers"
-	"github.com/ikaevus/routegate/backend/internal/setup"
-	"github.com/ikaevus/routegate/backend/internal/system"
-	"github.com/ikaevus/routegate/backend/internal/traffic"
-	"github.com/ikaevus/routegate/backend/internal/transfers"
-	"github.com/ikaevus/routegate/backend/internal/users"
-	"github.com/ikaevus/routegate/backend/internal/vpnaccounts"
+	"github.com/routegate/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/auth"
+	"github.com/routegate/routegate/backend/internal/config"
+	"github.com/routegate/routegate/backend/internal/configs"
+	"github.com/routegate/routegate/backend/internal/connections"
+	"github.com/routegate/routegate/backend/internal/dashboard"
+	"github.com/routegate/routegate/backend/internal/geoip"
+	"github.com/routegate/routegate/backend/internal/health"
+	"github.com/routegate/routegate/backend/internal/maintenance"
+	"github.com/routegate/routegate/backend/internal/nodegroups"
+	"github.com/routegate/routegate/backend/internal/portal"
+	"github.com/routegate/routegate/backend/internal/revocations"
+	"github.com/routegate/routegate/backend/internal/roles"
+	"github.com/routegate/routegate/backend/internal/routingprofiles"
+	"github.com/routegate/routegate/backend/internal/servers"
+	"github.com/routegate/routegate/backend/internal/setup"
+	"github.com/routegate/routegate/backend/internal/system"
+	"github.com/routegate/routegate/backend/internal/traffic"
+	"github.com/routegate/routegate/backend/internal/transfers"
+	"github.com/routegate/routegate/backend/internal/users"
+	"github.com/routegate/routegate/backend/internal/vpnaccounts"
 )
 
-func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) stdhttp.Handler {
+func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, exchange agents.RemovalTransport) stdhttp.Handler {
 	mux := stdhttp.NewServeMux()
 
 	healthHandler := health.NewHandler(logger)
@@ -215,8 +216,13 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) stdht
 	mux.Handle("POST /api/v1/system/maintenance/plans/{plan_id}/execute", authn(auth.RequirePermission("system:manage")(stdhttp.HandlerFunc(maintenanceHandler.Execute))))
 	mux.HandleFunc("POST /api/v1/agent/register", agentsHandler.Register)
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", agentsHandler.Heartbeat)
+	if exchange != nil {
+		agentsHandler.MountHeldRemoval(mux, exchange)
+		revocations.MountOperatorRoutes(mux, authn, revocations.NewService(pool))
+	}
 	mux.HandleFunc("GET /api/v1/agent/tasks/next", agentsHandler.NextTask)
 	mux.HandleFunc("POST /api/v1/agent/tasks/{job_id}/result", agentsHandler.CompleteTask)
+	mux.HandleFunc("POST /api/v1/agent/tasks/{job_id}/result/verify", agentsHandler.VerifyTaskResult)
 	mux.HandleFunc("POST /api/v1/agent/traffic-usage", trafficHandler.ReportUsage)
 	mux.HandleFunc("POST /api/v1/agent/traffic-batches", trafficHandler.ReportUsage)
 	mux.HandleFunc("POST /api/v1/agent/traffic-reports", trafficHandler.ReportUsage)

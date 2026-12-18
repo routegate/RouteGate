@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ikaevus/routegate/backend/internal/servers"
+	"github.com/routegate/routegate/backend/internal/servers"
 )
 
 func TestProtocolSettingsRepositoryUpdatesSecondaryHysteria2(t *testing.T) {

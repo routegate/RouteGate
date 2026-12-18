@@ -309,6 +309,9 @@ function ServerWorkspace() {
         return text.repositoryConfigurationFailed;
       case 'package_index_refresh_failed':
       case 'package_installation_failed':
+      case 'pinned_package_unavailable':
+      case 'package_fetch_failed':
+      case 'package_dpkg_failed':
       case 'service_start_guard_failed':
       case 'service_start_guard_cleanup_failed':
         return text.packageInstallationFailed;

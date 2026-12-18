@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/ikaevus/routegate/backend/internal/audit"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/audit"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 type agentOperationCreateRepository interface {
@@ -176,6 +176,9 @@ func safeInstallationErrorCode(value string) string {
 		"repository_source_conflict",
 		"package_index_refresh_failed",
 		"package_installation_failed",
+		"pinned_package_unavailable",
+		"package_fetch_failed",
+		"package_dpkg_failed",
 		"service_start_guard_failed",
 		"service_start_guard_cleanup_failed",
 		"installed_binary_not_found",

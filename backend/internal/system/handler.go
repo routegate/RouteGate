@@ -7,9 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/buildinfo"
-	"github.com/ikaevus/routegate/backend/internal/db"
-	"github.com/ikaevus/routegate/backend/internal/httpx"
+	"github.com/routegate/routegate/backend/internal/buildinfo"
+	"github.com/routegate/routegate/backend/internal/db"
+	"github.com/routegate/routegate/backend/internal/httpx"
 )
 
 type schemaVersionReader interface {

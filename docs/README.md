@@ -43,11 +43,16 @@ Successful CI tests with temporary test TLS are not proof of real external
 first-install acceptance. Release-dependent security and subscription
 continuity issues must also be reviewed.
 
-A note in [Manager artifact staging](architecture/manager-artifact-staging.md)
-contains the historical `ikaevus/RouteGate` release trust namespace. This is
-a **security-sensitive implementation boundary**, not a public download link.
-Do not change the trust/signer identity merely to fix documentation branding;
-that migration requires a separate reviewed code-and-provenance change.
+[Manager artifact staging](architecture/manager-artifact-staging.md) uses
+`routegate/RouteGate` for GitHub release downloads. The installer and Agent
+use that same repository by default. Keep the signer identity pinned to the
+reviewed release workflow. Older published tags and installed binaries may
+retain their original download or signer namespace. Do not remove that
+namespace until the published install/update paths and existing installations
+have a verified migration plan. The consolidated Go modules and linker
+symbols use the canonical organization namespace. The compatibility reader
+for installed Manager build metadata recognizes both the historical and
+current symbol names, rejecting ambiguous values or mixed namespaces.
 
 ## Keeping this documentation accurate
 
@@ -59,7 +64,8 @@ node scripts/check-documentation.mjs
 ```
 
 This deterministic check covers tracked Markdown/TXT paths and prevents
-obsolete first-install snippets from re-entering the primary guides.
+obsolete first-install snippets from re-entering the primary guides and
+retired repository references from re-entering any tracked documentation.
 The companion `scripts/check-release-doc-assets.mjs` verifies exact pinned
 GitHub tag/release-asset URLs through the GitHub API. The
 [Documentation consistency workflow](../.github/workflows/documentation.yml)

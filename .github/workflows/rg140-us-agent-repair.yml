@@ -43,7 +43,8 @@ jobs:
           set -euo pipefail
           test "$(git -C candidate rev-parse HEAD)" = "$AGENT_COMMIT"
           cd candidate/agent
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/ikaevus/routegate/agent/internal/buildinfo.Version=production-like -X github.com/ikaevus/routegate/agent/internal/buildinfo.GitCommit=$AGENT_COMMIT" -o "$RUNNER_TEMP/routegate-agent" ./cmd/routegate-agent
+          module=$(go list -m)
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X ${module}/internal/buildinfo.Version=production-like -X ${module}/internal/buildinfo.GitCommit=$AGENT_COMMIT" -o "$RUNNER_TEMP/routegate-agent" ./cmd/routegate-agent
           echo "AGENT_SHA256=$(sha256sum "$RUNNER_TEMP/routegate-agent" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
       - name: Configure SSH
         env:
@@ -73,10 +74,12 @@ jobs:
           "${SSH[@]}" "$ROUTEGATE_USER@$ROUTEGATE_HOST" "sudo -n flock -w 180 /run/lock/routegate-production-like.lock bash -s -- '$remote_prefix' '$AGENT_SHA256' '$AGENT_COMMIT'" <<'REMOTE'
           set -euo pipefail
           set +x
+          exec 8>>"${RG_UPDATE_LOCK_FILE:-/run/lock/routegate-update.lock}"
+          flock -n 8 || { echo 'host update lock unavailable' >&2; exit 1; }
           set -a
           source /etc/routegate/manager.env >/dev/null 2>&1
           set +a
-          exec python3 "$1.py" "$1" "$2" "$3"
+          exec python3 "$1.py" --inherit-host-lock "$1" "$2" "$3"
           REMOTE
       - name: Remove runner credentials
         if: always()

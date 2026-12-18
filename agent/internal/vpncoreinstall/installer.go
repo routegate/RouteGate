@@ -4,10 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,12 +28,22 @@ const (
 	defaultConfigPath   = "/etc/sing-box/config.json"
 	defaultKeyPath      = "/etc/apt/keyrings/sagernet.asc"
 	defaultSourcePath   = "/etc/apt/sources.list.d/sagernet.sources"
-	signingKeyURL       = "https://sing-box.app/gpg.key"
-	maxSigningKeyBytes  = 1 << 20
-	signingKeyTimeout   = 30 * time.Second
 	commandTimeout      = 10 * time.Minute
 	verificationTimeout = 15 * time.Second
 )
+
+// Fresh installs use the Reality-compatible release validated by bootstrap E2E.
+// Do not apply this policy to an existing installation or silently select latest.
+const freshInstallVersion = "1.14.4"
+const aptRetries = "Acquire::Retries=3"
+
+// Published at https://sing-box.app/gpg.key and https://deb.sagernet.org/gpg.key.
+// Fingerprint: 2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C.
+// APT uses this key solely for the SagerNet source. Refresh it only after
+// verifying the publisher's key rotation and the repository signature.
+//
+//go:embed sagernet.asc
+var sagerNetSigningKey []byte
 
 const repositorySource = `Types: deb
 URIs: https://deb.sagernet.org/
@@ -101,9 +110,7 @@ type Installer struct {
 	keyPath           string
 	sourcePath        string
 	serviceName       string
-	downloadTimeout   time.Duration
 	run               commandRunner
-	download          downloader
 }
 
 func New() Installer {
@@ -118,9 +125,7 @@ func New() Installer {
 		keyPath:           defaultKeyPath,
 		sourcePath:        defaultSourcePath,
 		serviceName:       DefaultServiceName,
-		downloadTimeout:   signingKeyTimeout,
 		run:               runCommand,
-		download:          downloadSigningKey,
 	}
 }
 
@@ -171,7 +176,14 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 		}
 		report.Stages = append(report.Stages, StageResult{Stage: "configure_repository", Status: "succeeded"})
 
-		if _, err := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, "update"); err != nil {
+		// A normal apt-get update can succeed with an unavailable source.
+		// Refresh SagerNet explicitly and keep the distribution's cached indexes.
+		if _, err := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, "update",
+			"-o", "Dir::Etc::sourcelist="+i.sourcePath,
+			"-o", "Dir::Etc::sourceparts=-",
+			"-o", "APT::Get::List-Cleanup=0",
+			"-o", "APT::Update::Error-Mode=any",
+			"-o", aptRetries); err != nil {
 			return i.fail(report, "refresh_package_index", "package_index_refresh_failed")
 		}
 		report.Stages = append(report.Stages, StageResult{Stage: "refresh_package_index", Status: "succeeded"})
@@ -184,14 +196,15 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 			"install",
 			"--yes",
 			"--no-install-recommends",
+			"-o", aptRetries,
 			"-o", "Dpkg::Options::=--force-confold",
-			"sing-box",
+			"sing-box=" + freshInstallVersion,
 		}
-		_, installErr := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, installArgs...)
+		installOutput, installErr := i.runWithTimeout(ctx, commandTimeout, i.aptGetPath, installArgs...)
 		_, unmaskErr := i.runWithTimeout(ctx, verificationTimeout, i.systemctlPath,
 			"unmask", "--runtime", "--quiet", i.serviceName)
 		if installErr != nil {
-			return i.fail(report, "install_package", "package_installation_failed")
+			return i.fail(report, "install_package", packageInstallationFailureCode(installOutput))
 		}
 		if unmaskErr != nil {
 			return i.fail(report, "install_package", "service_start_guard_cleanup_failed")
@@ -222,6 +235,9 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 	if report.SingBoxVersion == "" {
 		return i.fail(report, "verify_binary", "binary_version_unavailable")
 	}
+	if !alreadyInstalled && report.SingBoxVersion != "sing-box version "+freshInstallVersion {
+		return i.fail(report, "verify_binary", "installed_binary_version_mismatch")
+	}
 	report.Stages = append(report.Stages, StageResult{Stage: "verify_binary", Status: "succeeded"})
 
 	serviceOutput, err := i.runWithTimeout(ctx, verificationTimeout, i.systemctlPath,
@@ -239,6 +255,20 @@ func (i Installer) Execute(ctx context.Context, operation string) (Report, error
 	report.Status = "succeeded"
 	report.Stages = append(report.Stages, StageResult{Stage: "complete", Status: "succeeded"})
 	return report, nil
+}
+
+// Keep package-manager output private. Report only fixed diagnostic codes.
+func packageInstallationFailureCode(output []byte) string {
+	switch {
+	case bytes.Contains(output, []byte("Version '"+freshInstallVersion+"' for 'sing-box' was not found")):
+		return "pinned_package_unavailable"
+	case bytes.Contains(output, []byte("E: Failed to fetch ")):
+		return "package_fetch_failed"
+	case bytes.Contains(output, []byte("Sub-process /usr/bin/dpkg returned an error code")):
+		return "package_dpkg_failed"
+	default:
+		return "package_installation_failed"
+	}
 }
 
 func (i Installer) leaveServiceInactive(ctx context.Context) error {
@@ -325,6 +355,9 @@ func (i Installer) runWithTimeout(ctx context.Context, timeout time.Duration, na
 }
 
 func (i Installer) configureRepository(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sourceExists, err := validateManagedFile(i.sourcePath, []byte(repositorySource), "repository_source_conflict")
 	if err != nil {
 		return err
@@ -336,24 +369,7 @@ func (i Installer) configureRepository(ctx context.Context) error {
 		return err
 	}
 
-	timeout := i.downloadTimeout
-	if timeout <= 0 {
-		timeout = signingKeyTimeout
-	}
-	downloadCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	key, downloadErr := i.download(downloadCtx, signingKeyURL)
-	if downloadErr != nil {
-		if errors.Is(downloadErr, context.DeadlineExceeded) || errors.Is(downloadCtx.Err(), context.DeadlineExceeded) {
-			return &InstallError{Stage: "configure_repository", Code: "signing_key_download_timeout"}
-		}
-		return &InstallError{Stage: "configure_repository", Code: "signing_key_download_failed"}
-	}
-	if len(key) == 0 || len(key) > maxSigningKeyBytes {
-		return &InstallError{Stage: "configure_repository", Code: "signing_key_download_failed"}
-	}
-
-	if err := ensureManagedFile(i.keyPath, key, 0o644, "signing_key_conflict"); err != nil {
+	if err := ensureManagedFile(i.keyPath, sagerNetSigningKey, 0o644, "signing_key_conflict"); err != nil {
 		return err
 	}
 	if !sourceExists {
@@ -418,30 +434,6 @@ func writeNewAtomic(path string, data []byte, mode os.FileMode) error {
 	// A hard link publishes the fully written file without replacing an
 	// existing repository file if another process won the race.
 	return os.Link(tempPath, path)
-}
-
-func downloadSigningKey(ctx context.Context, url string) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Timeout: signingKeyTimeout}
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("signing key request returned status %d", response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxSigningKeyBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) == 0 || len(data) > maxSigningKeyBytes {
-		return nil, fmt.Errorf("signing key response has an invalid size")
-	}
-	return data, nil
 }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {

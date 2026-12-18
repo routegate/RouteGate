@@ -1,12 +1,8 @@
 # Verified Host Update Trust Boundary
 
-> Repository transfer: the canonical repository is now
-> [routegate/RouteGate](https://github.com/routegate/RouteGate). The old repository
-> identity and URLs below describe the current update implementation. Migrating
-> release discovery, artifact allowlists and attestation verification requires
-> a separate tested change; a redirect or a documentation edit does not migrate
-> that trust policy. Do not substitute a new signer identity for an old release
-> without verifying its provenance.
+The verifier expects the release workflow from
+[routegate/RouteGate](https://github.com/routegate/RouteGate). Historical bundles
+attested under the old repository path retain their original signer identity.
 
 Status: complete through the RG-96A-E boundary. See the [RG-96 closeout record](rg-96-closeout.md).
 
@@ -41,6 +37,17 @@ Role ownership is intentionally narrow:
 | VPN | Agent binary and Agent systemd unit only. |
 | Hybrid | Manager + Web UI + migrations + Agent through the shared update core. |
 
+On Management and Hybrid only, the transaction recognizes the historical
+RouteGate nginx virtual host with the old Referrer-Policy directive. It
+reconciles the policy and the two managed proxy locations without replacing
+the virtual host or its TLS settings. It validates the existing and candidate
+nginx configuration with `nginx -t`, reloads nginx, and retains the original
+in the transaction backup. A failed operation restores the original and
+reloads nginx; incomplete restoration is reported through the existing
+rollback-incomplete boundary. Unrecognized legacy layouts require
+administrator review rather than an automatic rewrite. An already canonical
+site is unchanged.
+
 VPN runtimes such as sing-box, WireGuard, Hysteria2, Shadowsocks, and MTProto remain outside the platform-update transaction. A Manager/Agent/UI update should preserve the data plane whenever possible.
 
 Backups and apply steps use explicit error propagation instead of depending on Bash `set -e` behavior inside conditional callers. Rollback is best-effort across the remaining restore steps but returns failure when database, file, or systemd recovery is incomplete.
@@ -51,8 +58,8 @@ Backups and apply steps use explicit error propagation instead of depending on B
 
 It does not accept caller-controlled trust roots. The following policy is compiled into the script:
 
-- repository: `ikaevus/RouteGate`;
-- signer workflow: `ikaevus/RouteGate/.github/workflows/release.yml`;
+- repository: `routegate/RouteGate`;
+- signer workflow: `routegate/RouteGate/.github/workflows/release.yml`;
 - attestation predicate: `https://slsa.dev/provenance/v1`.
 
 The caller supplies only local release material:
@@ -97,6 +104,51 @@ A canonical RouteGate release manifest can describe multiple architectures. A ho
 - that selected bundle is then hashed, size-checked, archive-inspected, and checked against its embedded metadata and expected migration.
 
 This keeps the global release contract strict without requiring cross-architecture bundle downloads.
+
+## Repository transfer and historical installations
+
+The canonical GitHub repository is the original repository (numeric ID
+`1224779806`), not a newly created repository under the former owner.
+The following compatibility boundaries apply:
+
+| Historical installation | Release material | Upgrade boundary |
+| --- | --- | --- |
+| v0.1.0 and validation tags | Bundle and SHA-256 list; no published release attestations | No verified in-panel upgrade claim. Use a separately trusted administrative context once an eligible canonical release exists. |
+| v0.2.0-rc.1 and rc.2 | Manifest, bundles, checksums and historical release attestations | The installed verifier pins the former signer. A canonical release is not authorized by that old policy. |
+| Candidate with canonical signer policy | Canonical manifest and bundle attestations | The normal verified updater can be used after the applicable release and host acceptance gates pass. |
+
+The historical installer can resolve archived assets from the canonical
+repository via the explicit `ROUTEGATE_REPOSITORY=routegate/RouteGate`
+environment setting and an exact version. This is a download override only,
+not a new trust root or a supported in-place upgrade.
+
+For a legacy installation that cannot verify a canonical release, the
+administrator must establish a separate trusted local context independently
+of the candidate bundle: verify the source and exact revision of the
+canonical updater toolchain through a trusted channel, keep it under
+root-controlled paths, and establish the pinned verifier runtime using its
+existing reviewed installation procedure. Verify the canonical release
+manifest and exact platform archive with that independent toolchain before
+authorizing the existing role-aware transaction. The toolchain in the
+unverified candidate must never perform its own initial verification.
+Do not hand-edit an installed verifier, disable attestation checks, accept
+either signer indiscriminately, run the fresh installer over an existing host,
+or apply a transaction directly using an unauthenticated digest.
+
+Before the transaction, record the installed version, commit, schema,
+role and updater state; take a restorable backup and retain independent
+console access. Refuse ambiguous, partial or restricted credential-conversion
+states. After the transaction, confirm the platform and toolchain identity,
+Manager/Agent health, schema, existing VPN client connectivity and rollback
+behavior. After a successful rollback to a legacy verifier, use the same
+independently trusted administrative path for any retry.
+
+This is a release-blocking migration procedure under review, not permission
+to update a working host. An isolated end-to-end verification with a real
+historical installation and a canonically attested candidate remains required
+before claiming the transfer is safe for deployed installations. Existing
+tags, archived signatures and historical source are not rewritten. Do not
+depend on GitHub restoring redirects from a retired namespace.
 
 ## B2c1: trusted updater promotion
 

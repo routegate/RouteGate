@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ikaevus/routegate/backend/internal/platform"
-	wgcredentials "github.com/ikaevus/routegate/backend/internal/wireguard"
+	"github.com/routegate/routegate/backend/internal/platform"
+	wgcredentials "github.com/routegate/routegate/backend/internal/wireguard"
 )
 
 // repositoryDB is the subset of a connection pool the repository uses. A
@@ -329,6 +329,7 @@ func (r *Repository) GetSubscriptionProfileByAccountID(ctx context.Context, id s
 			s.id::text,
 			COALESCE(s.name, ''),
 			COALESCE(s.hostname, ''),
+			COALESCE(s.client_hostname, ''),
 			COALESCE(s.public_ip::text, ''),
 			COALESCE(s.location, ''),
 			COALESCE(s.provider, ''),
@@ -584,6 +585,7 @@ func scanSubscriptionProfile(row scanner) (SubscriptionProfile, error) {
 	var expiresAt sql.NullTime
 	var maxDevices sql.NullInt32
 	var serverID, serverName, serverHostname, serverPublicIP, serverLocation, serverProvider sql.NullString
+	var serverClientHostname sql.NullString
 	var vlessPort sql.NullInt32
 	var vlessFlow, vlessNetwork, realityPublicKey, realityShortID, realityServerName sql.NullString
 	var wireGuardPrivateKey, wireGuardPublicKey, wireGuardAddress, hysteria2Password, shadowsocksUserKey sql.NullString
@@ -617,6 +619,7 @@ func scanSubscriptionProfile(row scanner) (SubscriptionProfile, error) {
 		&serverID,
 		&serverName,
 		&serverHostname,
+		&serverClientHostname,
 		&serverPublicIP,
 		&serverLocation,
 		&serverProvider,
@@ -660,6 +663,7 @@ func scanSubscriptionProfile(row scanner) (SubscriptionProfile, error) {
 			ID:                    serverID.String,
 			Name:                  serverName.String,
 			Hostname:              serverHostname.String,
+			ClientHostname:        serverClientHostname.String,
 			PublicIP:              serverPublicIP.String,
 			Location:              serverLocation.String,
 			Provider:              serverProvider.String,

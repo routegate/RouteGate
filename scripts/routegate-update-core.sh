@@ -31,6 +31,21 @@ rg_update_die() {
   return 1
 }
 
+# Hold fd 8 through the privileged operation and all synchronous children.
+rg_update_acquire_production_like_lock() {
+  local lock_file=${RG_UPDATE_LOCK_FILE:-/run/lock/routegate-update.lock}
+  case ${1:-direct} in
+    direct) exec 8>>"$lock_file" || return 1 ;;
+    inherited)
+      [[ /proc/self/fd/8 -ef "$lock_file" ]] || {
+        rg_update_die "invalid inherited host update lock"
+        return 1
+      } ;;
+    *) rg_update_die "invalid host update lock mode"; return 1 ;;
+  esac
+  flock -n 8 || { rg_update_die "host update lock unavailable"; return 1; }
+}
+
 rg_update_path() {
   local absolute=$1
   [[ "$absolute" == /* ]] || {
@@ -46,6 +61,24 @@ rg_update_path() {
 
 rg_update_require_root() {
   [[ ${EUID:-$(id -u)} -eq 0 ]] || rg_update_die "host update operations must run as root"
+}
+
+# Shared by installation, update and restore. Call only for a trusted tree
+# while Manager is stopped. Legacy archives and environment overrides must
+# never return migration ownership to the service identity.
+rg_update_secure_manager_migrations() {
+  local parent=$1 migrations unsafe
+  migrations="$parent/migrations"
+  [[ -d "$parent" && ! -L "$parent" && -d "$migrations" && ! -L "$migrations" ]] || return 1
+  unsafe=$(find "$migrations" \( ! -type d -a ! -type f \) -print -quit) || return 1
+  [[ -z "$unsafe" ]] || return 1
+  unsafe=$(find "$migrations" -type f -links +1 -print -quit) || return 1
+  [[ -z "$unsafe" ]] || return 1
+  chown root:root "$parent" || return 1
+  chmod 0755 "$parent" || return 1
+  chown -R root:root "$migrations" || return 1
+  find "$migrations" -type d -exec chmod 0755 {} + || return 1
+  find "$migrations" -type f -exec chmod 0644 {} + || return 1
 }
 
 rg_update_require_commands() {
@@ -226,6 +259,7 @@ rg_update_verify_and_extract_bundle() {
 
   for required in \
     bin/routegate-manager \
+    bin/routegate-migrate \
     bin/routegate-agent \
     frontend/index.html \
     manager/migrations \
@@ -238,6 +272,7 @@ rg_update_verify_and_extract_bundle() {
     }
   done
   rg_update_candidate_toolchain_complete "$work_dir" || return 1
+  rg_update_validate_credential_recovery_candidate "$work_dir" || return 1
 
   rg_update_read_bundle_metadata \
     "$work_dir/metadata/manifest.env" \
@@ -468,6 +503,165 @@ rg_update_control_plane_preflight() {
   done
 }
 
+# Read environment entries as data, never as shell code.
+rg_update_read_environment_value() {
+  local file=$1 key=$2 value=$3 line name found=0
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # EnvironmentFile permits whitespace around the assignment name. Do not
+    # mistake an external-mode entry for an absent key and skip verification.
+    [[ "$line" == *=* ]] || continue
+    name=${line%%=*}
+    name="${name#"${name%%[!$' \t']*}"}"
+    name="${name%"${name##*[!$' \t']}"}"
+    if [[ "$name" == "$key" ]]; then
+      ((found == 0)) || return 1
+      found=1
+      value=${line#*=}
+      if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then
+        value=${value:1:${#value}-2}
+      fi
+    fi
+  done <"$file"
+  [[ "$value" != *$'\r'* && "$value" != *$'\n'* ]] || return 1
+  printf '%s\n' "$value"
+}
+
+# Ordinary maintenance cannot interpret conversion state or a legacy pin.
+# Leave recovery to the credential conversion workflow.
+rg_update_require_no_credential_conversion() {
+  local directory
+  directory=$(rg_update_path /var/lib/routegate-credential-mode) || return 1
+  if [[ -e "$directory" || -L "$directory" ]]; then
+    rg_update_die "credential conversion state requires recovery; ordinary update or restore withheld"
+    return 1
+  fi
+}
+
+# An ordinary rollback must not cross a database credential cutover.
+rg_update_check_manager_restore_mode() {
+  local backup_dir=$1 current_env current_mode backup_mode
+  rg_update_require_no_credential_conversion || return 1
+  current_env=$(rg_update_path /etc/routegate/manager.env) || return 1
+  current_mode=$(rg_update_read_environment_value "$current_env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
+  backup_mode=$(rg_update_read_environment_value "$backup_dir/manager.env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
+  case "$current_mode" in
+    startup|external) ;;
+    *) rg_update_die "unknown installed Manager database migration mode"; return 1 ;;
+  esac
+  if [[ "$current_mode" != "$backup_mode" ]]; then
+    rg_update_die "Manager database migration mode differs from backup; restore withheld"
+    return 1
+  fi
+}
+
+rg_update_verify_restored_runtime() (
+  local file=$1 mode url binary directory
+  mode=$(rg_update_read_environment_value "$file" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
+  case "$mode" in
+    startup) return 0 ;;
+    external) ;;
+    *) return 1 ;;
+  esac
+  url=$(rg_update_read_environment_value "$file" ROUTEGATE_DATABASE_URL "") || return 1
+  [[ -n "$url" ]] || return 1
+  binary=$(rg_update_path /usr/local/bin/routegate-migrate) || return 1
+  directory=$(rg_update_path /opt/routegate-manager) || return 1
+  [[ -f "$binary" && ! -L "$binary" && -x "$binary" ]] || return 1
+  cd "$directory" || return 1
+  # Do not inherit migration-owner or ambient PostgreSQL credentials.
+  env -i PATH=/usr/bin:/bin ROUTEGATE_DATABASE_URL="$url" "$binary" --check-runtime
+)
+
+# Optional files record absence explicitly so rollback cannot retain a newer
+# executable. Backups issued before a component existed imply absence.
+rg_update_backup_optional_file() {
+  local backup_dir=$1 path=$2 marker=$3 file entry
+  file=$(rg_update_path "$path") || return 1
+  entry="$backup_dir/${path##*/}"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && -s "$file" ]] || return 1
+    cp -p "$file" "$entry" || return 1
+    printf 'present\n' >"$backup_dir/$marker" || return 1
+  else
+    printf 'absent\n' >"$backup_dir/$marker" || return 1
+  fi
+}
+
+rg_update_validate_optional_file_backup() {
+  local backup_dir=$1 name=$2 marker=$3 state=absent
+  if [[ -e "$backup_dir/$marker" || -L "$backup_dir/$marker" ]]; then
+    [[ -f "$backup_dir/$marker" && ! -L "$backup_dir/$marker" ]] || return 1
+    state=$(cat "$backup_dir/$marker") || return 1
+  fi
+  case "$state" in
+    present) [[ -f "$backup_dir/$name" && ! -L "$backup_dir/$name" && -s "$backup_dir/$name" ]] ;;
+    absent) [[ ! -e "$backup_dir/$name" && ! -L "$backup_dir/$name" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+rg_update_install_optional_executable() {
+  local source=$1 target=$2 parent staged
+  parent=$(dirname "$target") || return 1
+  [[ ! -L "$parent" && ! -L "$target" && ( ! -e "$target" || -f "$target" ) ]] || return 1
+  if [[ ! -e "$source" && ! -L "$source" ]]; then
+    rm -f -- "$target" || return 1
+    return 0
+  fi
+  [[ -f "$source" && ! -L "$source" && -s "$source" ]] || return 1
+  if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+    install -d -m 0755 "$parent" || return 1
+  fi
+  [[ -d "$parent" && ! -L "$parent" ]] || return 1
+  staged=$(mktemp "$parent/.$(basename "$target").XXXXXX") || return 1
+  if ! install -m 0755 -- "$source" "$staged" || ! mv -fT -- "$staged" "$target"; then
+    rm -f -- "$staged"
+    return 1
+  fi
+  return 0
+}
+
+rg_update_backup_manager_tools() {
+  local backup_dir=$1
+  rg_update_backup_optional_file "$backup_dir" /usr/local/bin/routegate-migrate migrator.state || return 1
+  rg_update_backup_optional_file "$backup_dir" /usr/local/sbin/routegate-credential-recovery credential-recovery.state
+}
+
+rg_update_validate_migrator_backup() {
+  rg_update_validate_optional_file_backup "$1" routegate-migrate migrator.state
+}
+
+rg_update_validate_manager_tools_backup() {
+  rg_update_validate_migrator_backup "$1" || return 1
+  rg_update_validate_optional_file_backup "$1" routegate-credential-recovery credential-recovery.state
+}
+
+rg_update_restore_manager_tools() {
+  local backup_dir=$1 migrator recovery
+  rg_update_validate_manager_tools_backup "$backup_dir" || return 1
+  migrator=$(rg_update_path /usr/local/bin/routegate-migrate) || return 1
+  recovery=$(rg_update_path /usr/local/sbin/routegate-credential-recovery) || return 1
+  rg_update_install_optional_executable "$backup_dir/routegate-migrate" "$migrator" || return 1
+  rg_update_install_optional_executable "$backup_dir/routegate-credential-recovery" "$recovery"
+}
+
+rg_update_validate_credential_recovery_candidate() {
+  local source=$1/tools/routegate-credential-recovery
+  [[ -e "$source" || -L "$source" ]] || return 0
+  [[ -f "$source" && ! -L "$source" && -s "$source" && -x "$source" ]] || {
+    rg_update_die "invalid credential recovery executable in release bundle"
+    return 1
+  }
+}
+
+rg_update_apply_credential_recovery() {
+  local work_dir=$1 target
+  rg_update_validate_credential_recovery_candidate "$work_dir" || return 1
+  target=$(rg_update_path /usr/local/sbin/routegate-credential-recovery) || return 1
+  rg_update_install_optional_executable "$work_dir/tools/routegate-credential-recovery" "$target"
+}
+
 rg_update_create_backup() {
   local backup_dir=$1
   local db_url=$2
@@ -498,6 +692,7 @@ rg_update_create_backup() {
   manager_env=$(rg_update_path /etc/routegate/manager.env) || return 1
 
   cp -a "$manager_bin" "$backup_dir/routegate-manager" || return 1
+  rg_update_backup_manager_tools "$backup_dir" || return 1
   cp -a "$agent_bin" "$backup_dir/routegate-agent" || return 1
   cp -a "$manager_unit" "$backup_dir/routegate-manager.service" || return 1
   cp -a "$agent_unit" "$backup_dir/routegate-agent.service" || return 1
@@ -531,11 +726,13 @@ rg_update_apply_platform_files() {
   systemctl stop "$RG_UPDATE_AGENT_SERVICE" || return 1
   systemctl stop "$RG_UPDATE_MANAGER_SERVICE" || return 1
   install -m 0755 "$work_dir/bin/routegate-manager" "$manager_bin" || return 1
+  install -m 0755 "$work_dir/bin/routegate-migrate" "$(rg_update_path /usr/local/bin/routegate-migrate)" || return 1
+  rg_update_apply_credential_recovery "$work_dir" || return 1
   install -m 0755 "$work_dir/bin/routegate-agent" "$agent_bin" || return 1
 
   rm -rf "$migrations_dir" || return 1
   cp -a "$work_dir/manager/migrations" "$migrations_dir" || return 1
-  chown -R "$RG_UPDATE_MANAGER_OWNER" "$(dirname "$migrations_dir")" || return 1
+  rg_update_secure_manager_migrations "$(dirname "$migrations_dir")" || return 1
 
   install -d -m 0755 "$frontend_dir" || return 1
   if [[ -e "$bootstrap_dir" || -L "$bootstrap_dir" ]]; then
@@ -627,13 +824,182 @@ rg_update_wait_agent() {
   rg_update_die "agent did not become active within ${attempts}s"
 }
 
+rg_update_prepare_atomic_down_migration() {
+  local source_file=$1
+  local output_file=$2
+
+  python3 - "$source_file" "$output_file" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source_path = Path(sys.argv[1])
+output_path = Path(sys.argv[2])
+lines = source_path.read_text().splitlines(keepends=True)
+
+
+def meaningful_indices(items):
+    result = []
+    for index, line in enumerate(items):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        result.append(index)
+    return result
+
+
+indices = meaningful_indices(lines)
+if not indices:
+    raise SystemExit("down migration is empty")
+
+begin_re = re.compile(r"^BEGIN(?:\s+TRANSACTION)?;$", re.IGNORECASE)
+commit_re = re.compile(r"^COMMIT;$", re.IGNORECASE)
+first = indices[0]
+last = indices[-1]
+has_begin = bool(begin_re.fullmatch(lines[first].strip()))
+has_commit = bool(commit_re.fullmatch(lines[last].strip()))
+
+if has_begin != has_commit:
+    raise SystemExit("down migration has an unmatched outer transaction boundary")
+if has_begin:
+    del lines[last]
+    del lines[first]
+
+for line in lines:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("--"):
+        continue
+    if begin_re.fullmatch(stripped) or commit_re.fullmatch(stripped) or stripped.upper() == "ROLLBACK;":
+        raise SystemExit("down migration contains transaction control that the atomic rollback runner cannot safely own")
+
+output_path.write_text("".join(lines))
+PY
+}
+
+rg_update_run_atomic_down_migration() {
+  local db_url=$1
+  local down_file=$2
+  local version=$3
+  local transaction_file
+  local rc=0
+
+  [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+    printf '[routegate-update] invalid rollback migration identifier\n' >&2
+    return 1
+  }
+  [[ -f "$down_file" && ! -L "$down_file" ]] || {
+    printf '[routegate-update] unsafe rollback migration file: %s\n' "$down_file" >&2
+    return 1
+  }
+
+  transaction_file=$(mktemp /tmp/routegate-down-migration.XXXXXX.sql) || return 1
+  if ! rg_update_prepare_atomic_down_migration "$down_file" "$transaction_file"; then
+    rm -f -- "$transaction_file"
+    return 1
+  fi
+  cat >>"$transaction_file" <<'SQL'
+
+DELETE FROM public.schema_migrations
+WHERE version = :'rg_migration_version';
+SQL
+
+  psql "$db_url" \
+    -X \
+    -v ON_ERROR_STOP=1 \
+    -v rg_migration_version="$version" \
+    --single-transaction \
+    -f "$transaction_file" >/dev/null || rc=$?
+  rm -f -- "$transaction_file"
+  return "$rc"
+}
+
+rg_update_read_database_schema() {
+  local version
+  version=$(psql "$1" -X -v ON_ERROR_STOP=1 -qAtc \
+    "SELECT version FROM public.schema_migrations ORDER BY applied_at DESC, version DESC LIMIT 1") || return 1
+  [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+    rg_update_die "database migration history has no valid current schema"
+    return 1
+  }
+  printf '%s\n' "$version"
+}
+
+# Check the entire rollback range before executing any down migration.
+# The remaining arguments form the command that applies one atomic down file.
+rg_update_downgrade_schema() {
+  local db_url=$1 target=$2 migrations_dir=$3
+  shift 3
+  local history version current target_seen=0
+  local -a pending=()
+  rg_update_require_no_credential_conversion || return 1
+  [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $# -gt 0 ]] || {
+    rg_update_die "invalid database rollback target or migration runner"
+    return 1
+  }
+  history=$(psql "$db_url" -X -v ON_ERROR_STOP=1 -qAtc \
+    "SELECT version FROM public.schema_migrations ORDER BY applied_at DESC, version DESC") || return 1
+  while IFS= read -r version; do
+    if [[ "$version" == "$target" ]]; then
+      target_seen=1
+      break
+    fi
+    [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+      rg_update_die "unsafe migration identifier during rollback"
+      return 1
+    }
+    [[ -f "$migrations_dir/$version.down.sql" && ! -L "$migrations_dir/$version.down.sql" ]] || {
+      rg_update_die "missing safe down migration for $version"
+      return 1
+    }
+    pending+=("$version")
+  done <<< "$history"
+  if ((target_seen == 0)); then
+    rg_update_die "backup schema is not in the migration history"
+    return 1
+  fi
+
+  for version in "${pending[@]}"; do
+    rg_update_log "database rollback migration=$version"
+    "$@" "$db_url" "$migrations_dir/$version.down.sql" "$version" || {
+      rg_update_die "down migration failed for $version"
+      return 1
+    }
+  done
+  current=$(rg_update_read_database_schema "$db_url") || return 1
+  [[ "$current" == "$target" ]] || {
+    rg_update_die "database down-migration did not reach the backup schema"
+    return 1
+  }
+}
+
+# Restore the security boundary recorded in the same backup as Manager's mode.
+rg_update_restore_database() {
+  local backup_dir=$1 db_url=$2 target_schema=${3:-} mode migrations_dir
+  local -a options=(--single-transaction --clean --if-exists)
+  rg_update_require_no_credential_conversion || return 1
+  mode=$(rg_update_read_environment_value "$backup_dir/manager.env" ROUTEGATE_DATABASE_MIGRATION_MODE startup) || return 1
+  case "$mode" in
+    startup) options+=(--no-owner --no-privileges) ;;
+    external) ;; # Preserve recorded owners and ACLs; never grant blanket DML.
+    *) rg_update_die "unknown migration mode in database backup"; return 1 ;;
+  esac
+  if [[ -n "$target_schema" ]]; then
+    pg_restore --list "$backup_dir/routegate.pgdump" >/dev/null || return 1
+    migrations_dir=$(rg_update_path /opt/routegate-manager/migrations) || return 1
+    rg_update_downgrade_schema "$db_url" "$target_schema" "$migrations_dir" \
+      rg_update_run_atomic_down_migration || return 1
+  fi
+  pg_restore "${options[@]}" --exit-on-error --dbname="$db_url" "$backup_dir/routegate.pgdump"
+}
+
 rg_update_restore_backup() {
   local backup_dir=$1
   local db_url=$2
-  local restore_database=${3:-0}
+  local restore_database=${3:-0} prior_db_restore_rc=${4:-0} target_schema=${5:-}
   local manager_bin agent_bin migrations_dir frontend_dir manager_unit agent_unit manager_env
   local migrations_parent frontend_parent
   local restore_rc=0 rollback_rc=0
+  rg_update_require_no_credential_conversion || return 1
 
   [[ -d "$backup_dir" && ! -L "$backup_dir" ]] || {
     rg_update_die "backup directory is missing or unsafe: $backup_dir"
@@ -664,23 +1030,25 @@ rg_update_restore_backup() {
   migrations_parent=$(dirname "$migrations_dir")
   frontend_parent=$(dirname "$frontend_dir")
 
-  systemctl stop "$RG_UPDATE_AGENT_SERVICE" "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1 || true
+  systemctl stop "$RG_UPDATE_AGENT_SERVICE" "$RG_UPDATE_MANAGER_SERVICE" >/dev/null 2>&1 || {
+    rg_update_die "cannot stop services before restoring privileged inputs"
+    return 1
+  }
 
-  RG_UPDATE_DB_RESTORE_RC=0
+  rg_update_validate_manager_tools_backup "$backup_dir" || {
+    rg_update_die "Manager tool backup is incomplete or unsafe"
+    return 1
+  }
+  rg_update_check_manager_restore_mode "$backup_dir" || return 1
+  RG_UPDATE_DB_RESTORE_RC=$prior_db_restore_rc
   if [[ "$restore_database" == "1" ]]; then
     if [[ -z "$db_url" || ! -s "$backup_dir/routegate.pgdump" ]]; then
       RG_UPDATE_DB_RESTORE_RC=1
       rollback_rc=1
       printf '%s WARNING: database restore requested but database backup is unavailable\n' "$RG_UPDATE_LOG_PREFIX" >&2
     else
-      pg_restore \
-        --clean \
-        --if-exists \
-        --no-owner \
-        --no-privileges \
-        --exit-on-error \
-        --dbname="$db_url" \
-        "$backup_dir/routegate.pgdump" >/dev/null || restore_rc=$?
+      # The snapshot restore applies as one transaction after the schema downgrade.
+      rg_update_restore_database "$backup_dir" "$db_url" "$target_schema" >/dev/null || restore_rc=$?
       RG_UPDATE_DB_RESTORE_RC=$restore_rc
       if ((RG_UPDATE_DB_RESTORE_RC != 0)); then
         rollback_rc=1
@@ -690,13 +1058,20 @@ rg_update_restore_backup() {
     fi
   fi
 
+  rg_update_restore_manager_tools "$backup_dir" || {
+    rg_update_die "cannot restore matching Manager tools; services remain stopped"
+    return 1
+  }
   install -m 0755 "$backup_dir/routegate-manager" "$manager_bin" || rollback_rc=1
   install -m 0755 "$backup_dir/routegate-agent" "$agent_bin" || rollback_rc=1
 
   rm -rf "$migrations_dir" || rollback_rc=1
   install -d -m 0755 "$migrations_parent" || rollback_rc=1
   tar -xzf "$backup_dir/manager-migrations.tar.gz" -C "$migrations_parent" || rollback_rc=1
-  chown -R "$RG_UPDATE_MANAGER_OWNER" "$migrations_parent" || rollback_rc=1
+  rg_update_secure_manager_migrations "$migrations_parent" || {
+    rg_update_die "cannot protect restored Manager migrations; services remain stopped"
+    return 1
+  }
 
   rm -rf "$frontend_dir" || rollback_rc=1
   install -d -m 0755 "$frontend_parent" || rollback_rc=1
@@ -704,12 +1079,24 @@ rg_update_restore_backup() {
 
   install -m 0644 "$backup_dir/routegate-manager.service" "$manager_unit" || rollback_rc=1
   install -m 0644 "$backup_dir/routegate-agent.service" "$agent_unit" || rollback_rc=1
-  install -m 0600 "$backup_dir/manager.env" "$manager_env" || rollback_rc=1
+  install -m 0600 "$backup_dir/manager.env" "$manager_env" || return 1
+  if ((RG_UPDATE_DB_RESTORE_RC != 0)); then
+    rg_update_die "database rollback is incomplete; Manager remains stopped"
+    return 1
+  fi
+  if ((rollback_rc != 0)); then
+    rg_update_die "rollback files are incomplete; services remain stopped"
+    return 1
+  fi
+  rg_update_verify_restored_runtime "$manager_env" || {
+    rg_update_die "restored runtime verification failed; Manager remains stopped"
+    return 1
+  }
 
-  systemctl daemon-reload || rollback_rc=1
+  systemctl daemon-reload || return 1
   if ! rg_update_wait_manager 45; then
-    rollback_rc=1
     rg_update_log "rollback readiness manager=failed"
+    return 1
   fi
   if ! rg_update_wait_agent 30; then
     rollback_rc=1

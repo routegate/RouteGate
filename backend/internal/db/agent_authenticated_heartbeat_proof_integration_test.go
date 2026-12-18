@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/ikaevus/routegate/backend/internal/agents"
+	"github.com/routegate/routegate/backend/internal/agents"
 )
 
 func TestAgentCredentialGenerationAndAuthenticatedHeartbeatProof(t *testing.T) {

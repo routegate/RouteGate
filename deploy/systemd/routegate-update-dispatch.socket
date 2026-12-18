@@ -1,6 +1,6 @@
 [Unit]
 Description=RouteGate privileged update dispatch socket
-Documentation=https://github.com/ikaevus/RouteGate
+Documentation=https://github.com/routegate/RouteGate
 
 [Socket]
 ListenStream=/run/routegate/update-dispatch.sock
