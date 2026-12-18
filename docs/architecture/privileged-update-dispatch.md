@@ -62,6 +62,17 @@ Manager also treats the new response as unknown. Missing or malformed responses
 must never be treated as success. This is classification, not a proof of
 recovery and not a new update or retry mechanism.
 
+Before creating another apply job, Manager checks the existing private
+apply-pin directory under the same stage admission lock. A retained pin for
+any stage UUID blocks all new Apply requests with
+`apply_previous_outcome_unresolved`, including after Manager restart.
+Unexpected entries or unreadable/unsafe pin state also fail closed. Read-only
+discovery is not a host mutation. A new stage cannot bypass the retained
+pin. The pin is a Manager admission fence, not a root-authenticated receipt;
+its absence does not prove a successful transaction. The existing dispatcher
+releases it on a definite outcome. Do not automatically delete retained pins
+or infer successful recovery from matching version metadata.
+
 ## Manager responsibility
 
 A later Manager orchestration slice may create a durable apply job and send only its already-successful staged candidate UUID to the socket. Manager must not mark an update successful merely because dispatch was accepted. Durable result/restart reconciliation and post-update status are separate orchestration concerns.

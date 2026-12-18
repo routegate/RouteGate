@@ -29,8 +29,9 @@ historical entries describe the commits at which they were recorded.
   unresolved until contemporaneous evidence is available.
 - For #715, the NL installation started at rc.3. Upgrades to rc.4 and rc.5
   used the local updater. The [panel rehearsal](https://github.com/routegate/RouteGate/actions/runs/50000238685)
-  used a simulated release listing. Repeat against the final candidate and
-  verify a fresh external installation with real DNS, TLS and client traffic.
+  used a simulated release listing. See the 18 December checkpoint for
+  the subsequent signed rehearsal. Verify a fresh external installation
+  with real DNS, TLS and client traffic.
   Keep publication and independent review pending.
 
 
@@ -154,9 +155,40 @@ the test does not turn that record into a success. Local fixture and syntax
 tests are not equivalent to actual runner acceptance; the new signed
 manual rehearsal is pending.
 
-No release, tag rewrite, main change, host deployment or fork deletion is
-authorized by this checkpoint. The isolated legacy installation-to-canonical
-attestation migration remains a gate.
+## Signed panel acceptance checkpoint — 18 December 2026
+
+At `3cbc78a2372a3ace761613b66fb8182001bae4ba`,
+[CI](https://github.com/routegate/RouteGate/actions/runs/50276162169),
+[Workspace](https://github.com/routegate/RouteGate/actions/runs/50276162378),
+[Documentation](https://github.com/routegate/RouteGate/actions/runs/50276162374)
+and the [signed manual release rehearsal](https://github.com/routegate/RouteGate/actions/runs/50276391342)
+all passed. The isolated synthetic comparable RC baseline used a runner-local
+release transport, real signed candidate artifacts and the installed browser
+UI. After the rollback rehearsal, the browser confirmed exactly one Apply;
+the Manager restarted and the exact target build, commit and schema were
+observed. The persisted terminal apply record remained
+`apply_outcome_unknown` because the response was lost. The root lock and
+pin were released, the established VLESS stream survived and both
+subscriptions remained usable across restart and IP change. This is
+observed continuity, not a durable successful-transaction receipt. The
+separate published RC.2 baseline also passed.
+
+The follow-up admission change uses the existing stage pin and stage
+admission lock to reject a different candidate while an earlier pin remains,
+before any new apply job or dispatch. Missing or empty safe pin state allows
+normal admission; unsafe state fails closed. No new updater, database
+schema or retry path is introduced. CI and signed rehearsal must validate
+the follow-up commit separately.
+
+External acceptance for #545 (independent exchange/Coordinator/Agent
+revocation with existing-session and unaffected-account evidence), #715
+(clean external VPS, public DNS/TLS/ACME, reboot and independent client
+traffic), #509/#538 device-refresh evidence and repository branch/tag
+protection verification remain open. No release, tag rewrite, main change,
+host deployment or fork deletion is authorized by this checkpoint. Current
+main and historical published artifacts retain the former repository
+identity, so fork deletion remains on hold. The isolated rehearsal does
+not substitute for external acceptance; status remains NO-GO.
 
 ## Rollback consolidation checkpoint — 2 December 2026
 

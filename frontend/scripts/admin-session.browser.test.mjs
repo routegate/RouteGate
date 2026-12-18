@@ -246,3 +246,34 @@ test('502 after apply reconciles only the exact target and never retries install
     await page.close();
   }
 });
+
+test('unresolved earlier apply rejects a new candidate without reporting installation', async () => {
+  const { page, state } = await fixture(200);
+  const target = { verifiedVersion: 'v0.2.0', verifiedCommit: 'a'.repeat(40), expectedMigration: '000171_server_client_hostname' };
+  const message = 'A previous update is still running or its recovery is unresolved. Verify the host outcome before attempting another update.';
+  state.updateResult = { availability: 'update_available', candidateVersion: target.verifiedVersion };
+  let applies = 0;
+  try {
+    await page.route('**/api/v1/system/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/stage')) {
+        return route.fulfill({ json: { job: { id: 'stage', status: 'succeeded', resultPayload: target } } });
+      }
+      if (path.endsWith('/apply')) {
+        applies++;
+        return route.fulfill({ status: 409, json: { status: 'apply_previous_outcome_unresolved', message } });
+      }
+      return route.fallback();
+    });
+    await page.goto(origin + '/settings');
+    for (const name of ['Check for updates', 'Verify and prepare', 'Install verified update', 'Confirm and install']) {
+      await page.getByRole('button', { name, exact: true }).click();
+    }
+    await page.locator('.settings-update-result-error').getByText(message, { exact: true }).waitFor();
+    assert.equal(applies, 1);
+    assert.equal(await page.getByRole('button', { name: 'Reload page', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Confirm and install', exact: true }).count(), 0);
+  } finally {
+    await page.close();
+  }
+});

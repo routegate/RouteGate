@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -117,11 +118,14 @@ func (d *fakeApplyDispatcher) Apply(ctx context.Context, stageID string) error {
 }
 
 type fakeStagePinner struct {
+	admissionErr error
 	err          error
 	pinCalls     int
 	releaseCalls int
 	stageID      string
 }
+
+func (p *fakeStagePinner) CheckAdmission() error { return p.admissionErr }
 
 func (p *fakeStagePinner) Pin(stageID string) (func() error, error) {
 	p.pinCalls++
@@ -203,6 +207,53 @@ func TestCreateApplyMarksUnknownOutcomeWithoutRetryAndKeepsPin(t *testing.T) {
 	}
 	if pinner.pinCalls != 1 || pinner.releaseCalls != 0 {
 		t.Fatalf("unknown outcome must retain pin: pin=%d release=%d", pinner.pinCalls, pinner.releaseCalls)
+	}
+}
+
+func TestCreateApplyRejectsDifferentStageWhilePriorPinExists(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pinner := newStageApplyPinner(root)
+	// A different stage's pin survives loss of the original Manager.
+	priorStage := "22222222-2222-4222-8222-222222222222"
+	release, err := pinner.Pin(priorStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := newFakeApplyRepository(t)
+	dispatcher := &fakeApplyDispatcher{}
+	handler := newApplyHandlerWithDependencies(nil, repo, nil, dispatcher)
+	// Reopen the existing filesystem state as a new Manager would.
+	handler.pinner = newStageApplyPinner(root)
+	response := httptest.NewRecorder()
+	handler.Create(response, applyRequest(t))
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "apply_previous_outcome_unresolved") {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if repo.createCalls != 0 || dispatcher.calls != 0 {
+		t.Fatalf("unresolved prior pin admitted mutation: create=%d dispatch=%d", repo.createCalls, dispatcher.calls)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	handler.Create(response, applyRequest(t))
+	if response.Code != http.StatusCreated || dispatcher.calls != 1 {
+		t.Fatalf("resolved prior pin blocked legitimate apply: status=%d dispatch=%d", response.Code, dispatcher.calls)
+	}
+}
+
+func TestCreateApplyFailsClosedOnPinAdmissionError(t *testing.T) {
+	repo := newFakeApplyRepository(t)
+	dispatcher := &fakeApplyDispatcher{}
+	handler := newApplyHandlerWithDependencies(nil, repo, nil, dispatcher)
+	handler.pinner = &fakeStagePinner{admissionErr: errors.New("unsafe pin root")}
+	response := httptest.NewRecorder()
+	handler.Create(response, applyRequest(t))
+	if response.Code != http.StatusInternalServerError || repo.createCalls != 0 || dispatcher.calls != 0 {
+		t.Fatalf("unsafe pin root did not fail closed: status=%d create=%d dispatch=%d", response.Code, repo.createCalls, dispatcher.calls)
 	}
 }
 

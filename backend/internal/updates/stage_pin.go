@@ -3,6 +3,7 @@ package updates
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -11,6 +12,7 @@ import (
 var ErrStageCandidatePinned = errors.New("staged candidate is pinned by an apply with unresolved outcome")
 
 type stageApplyPinner interface {
+	CheckAdmission() error
 	Pin(string) (func() error, error)
 }
 
@@ -20,6 +22,43 @@ type filesystemStageApplyPinner struct {
 
 func newStageApplyPinner(stagingRoot string) stageApplyPinner {
 	return filesystemStageApplyPinner{stagingRoot: stagingRoot}
+}
+
+// CheckAdmission runs under the existing stage admission lock, before a new
+// apply job is created. A prior pin may belong to a live dispatcher or an
+// incomplete rollback. Neither a different stage ID nor a Manager restart
+// authorizes another mutation while that pin exists.
+func (p filesystemStageApplyPinner) CheckAdmission() error {
+	if err := validatePrivateDirectory(p.stagingRoot); err != nil {
+		return err
+	}
+	pinRoot := filepath.Join(p.stagingRoot, ".apply-pins")
+	if _, err := os.Lstat(pinRoot); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect apply pin root: %w", err)
+	}
+	if err := validatePrivateDirectory(pinRoot); err != nil {
+		return err
+	}
+	dir, err := os.Open(pinRoot)
+	if err != nil {
+		return fmt.Errorf("open apply pin root: %w", err)
+	}
+	defer dir.Close()
+	// Any entry, including malformed state, blocks admission. Only one
+	// directory entry is read; the operation is bounded and non-mutating.
+	names, err := dir.Readdirnames(1)
+	if len(names) != 0 {
+		return ErrStageCandidatePinned
+	}
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read apply pin root: %w", err)
+	}
+	return errors.New("apply pin admission could not establish an empty pin directory")
 }
 
 func (p filesystemStageApplyPinner) Pin(stageJobID string) (func() error, error) {

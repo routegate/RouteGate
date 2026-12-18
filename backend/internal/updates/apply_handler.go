@@ -125,6 +125,19 @@ func (h *ApplyHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The Manager may have restarted while an earlier root dispatcher was
+	// still running. Reuse its existing stage pin as a cross-stage fence.
+	if h.pinner != nil {
+		if err := h.pinner.CheckAdmission(); errors.Is(err, ErrStageCandidatePinned) {
+			httpx.WriteJSON(w, http.StatusConflict, httpx.Error("apply_previous_outcome_unresolved", "A previous update is still running or its recovery is unresolved. Verify the host outcome before attempting another update."))
+			return
+		} else if err != nil {
+			h.logError("inspect earlier update apply pins", err)
+			httpx.WriteJSON(w, http.StatusInternalServerError, httpx.Error("apply_admission_failed", "Unable to establish that no prior update is unresolved."))
+			return
+		}
+	}
+
 	job, err := h.repo.CreateApply(executionCtx, user.ID, request.StageJobID)
 	if errors.Is(err, ErrApplyInProgress) {
 		httpx.WriteJSON(w, http.StatusConflict, httpx.Error("apply_in_progress", "Another update apply job is already pending or running."))

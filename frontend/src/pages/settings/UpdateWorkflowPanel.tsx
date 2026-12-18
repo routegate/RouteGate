@@ -28,6 +28,7 @@ type WorkflowState =
 
 const definiteApplyFailureCodes = new Set([
   'apply_in_progress',
+  'apply_previous_outcome_unresolved',
   'apply_admission_failed',
   'apply_stage_pin_failed',
   'apply_state_transition_failed',
